@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { History, RotateCcw } from "lucide-react";
-import { GRADES, PERMISSIONS, ROLES, STOCK_TAKE_GROUPS, USERS, can } from "../data/repository";
+import { GRADES, PERMISSIONS, ROLES, STOCK_TAKE_GROUPS, USERS } from "../data/repository";
 import { useStore } from "../data/store";
 import { Chip, PageHead, ReadOnly, Tabs } from "../ui/kit";
 import { hasLayout, layoutOf } from "../shared/sections";
@@ -10,8 +10,8 @@ type T = "warehouses" | "locations" | "groups" | "grades" | "users" | "audit";
 export default function Setup() {
   const store = useStore();
   const [tab, setTab] = useState<T>("warehouses");
-  const canConfig = can(store.role, "Warehouses, locations, grades, settings");
-  const canUsers = can(store.role, "User roles");
+  const canConfig = store.can("Warehouses, locations, grades, settings");
+  const canUsers = store.can("User roles");
 
   return (
     <div className="page">

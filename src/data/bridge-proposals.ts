@@ -15,7 +15,7 @@
 
 import { AFLOAT_DEFAULT, afloatBags, afloatShipments, type AfloatGroup } from "./afloat";
 import { auctionInTransit, type AuctionLot } from "./auction-parse";
-import type { ComtrasLine } from "./comtras-parse";
+import { kenyaClassifier, type ComtrasLine } from "./comtras-parse";
 import type { ContractLine } from "./contracts-parse";
 import type { ShipmentLine } from "./shipments-parse";
 import type { XbsStuffing } from "./xbs-shipped-parse";
@@ -65,12 +65,14 @@ export interface ProposalInput {
   auctions?: AuctionLot[];
   /** Days-before-count window for "recent auction, not yet delivered" (setting PurchaseInTransitDays). */
   purchaseInTransitDays?: number;
+  /** Basket mapping codes, so a numeric-origin P526 is still read as Kenya (see kenyaClassifier). */
+  basketCodes?: Set<string>;
 }
 
 export const LABELS = {
   afloat: "Stuffed coffee, afloat (tracker + 537)",
   longs: "Kenyan longs (P526)",
-  subProducts: "Sub-products (off system)",
+  subProducts: "Subproducts",
 };
 
 /** Typed items that look like the same item, by Finance's own words for them. */
@@ -133,7 +135,8 @@ export function bridgeProposals(p: ProposalInput): Proposal[] {
 
   // Kenyan longs: contracted coffee BRIC holds as Longs (Kenya lines of the P526), less the
   // direct-sale lots not counted, which are those longs already in XBS (their own item below).
-  const longs = (p.comtras ?? []).filter((l) => l.lineType === "Longs" && /kenya/i.test(l.origin));
+  const isKenya = kenyaClassifier(p.comtras ?? [], p.basketCodes);
+  const longs = (p.comtras ?? []).filter((l) => l.lineType === "Longs" && isKenya(l));
   if (longs.length) {
     const p526 = longs.reduce((s, l) => s + l.bags60, 0);
     out.push({
@@ -148,18 +151,20 @@ export function bridgeProposals(p: ProposalInput): Proposal[] {
     });
   }
 
-  // Sub-products: off-system stock at Ibero, in neither the physical nor XBS column, so both.
-  const sp = compareSubProducts(p.subProducts ?? [], p.counts ?? [], p.cutOff);
+  // Subproducts: Ibero's off-system stock, in neither the physical nor XBS column, so added to both.
+  // Franchise lots already in XBS are on-system and are excluded here (they reconcile as normal stock).
+  const sp = compareSubProducts(p.subProducts ?? [], p.counts ?? [], p.cutOff, p.lines ?? []);
   if (sp.hasBook || sp.counted > 0) {
     const bags = r2(sp.hasBook ? sp.book : sp.counted);
+    const onSys = sp.onSystem.book > 0 ? ` ${sp.onSystem.lots.length} franchise lot(s) (${r2(sp.onSystem.book)} bags) excluded — already in XBS.` : "";
     out.push({
       label: LABELS.subProducts,
       kind: "Reconciling item",
       bags,
       inXbs: true,
-      source: sp.hasBook
+      source: (sp.hasBook
         ? `Warehouse registers (sub-products report, franchise inventory) to the count: ${r2(sp.book)} bags; counted ${r2(sp.counted)}.`
-        : `Counted as other stock (no registers loaded): ${r2(sp.counted)} bags.`,
+        : `Counted as other stock (no registers loaded): ${r2(sp.counted)} bags.`) + onSys,
       detail: sp.kinds.filter((k) => k.book || k.counted).map((k) => `${k.kind} ${r2(sp.hasBook ? k.book : k.counted)}`).join(" · "),
       onBridge: has(LABELS.subProducts),
       similar: alike((i) => i.label !== LABELS.subProducts && /sub.?products?|sweepings|ex.?office/i.test(i.label)),

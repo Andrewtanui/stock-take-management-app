@@ -34,7 +34,10 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
   if (at < 0) return null;
   const h = rows[at].map(text);
   const col = (name: string) => h.indexOf(name);
-  const [ctr, type, origin, qual, kgs, match] = ["Ctr.No.", "LineText", "Variety", "QualCode", "kgs", "Matchcode"].map(col);
+  const [ctr, type, qual, kgs, match] = ["Ctr.No.", "LineText", "QualCode", "kgs", "Matchcode"].map(col);
+  // Origin is a name ("Arabica Kenya") in the older export's "Variety" column, or a numeric code
+  // (1430 = Arabica Kenya) in the Nov 2026 export's "Origin" column. Capture whichever is present.
+  const origin = col("Variety") >= 0 ? col("Variety") : col("Origin");
   // The 60 kg column is spelt differently between exports ("60Kg Bags", "60 Kgs Bag").
   const bags60 = h.findIndex((x) => /^60\s*kgs?\s*bags?$/i.test(x));
   if (type < 0 || qual < 0 || (bags60 < 0 && kgs < 0)) return null;
@@ -55,10 +58,26 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
   return out;
 }
 
-/** Finance's BRIC total and what goes into it. */
-export function bricTotals(lines: ComtrasLine[]) {
+/**
+ * Classifies a P526 line as Arabica Kenya, robust to the two export formats:
+ *  - older export: origin is the name "Arabica Kenya" -> matched by name;
+ *  - Nov 2026 export: origin is a numeric code with no name -> a code is Kenya when ANY of its lines
+ *    carries a quality that is a Kenya basket, so every line of that code counts (including the
+ *    primary quality codes 10027 / 10057 that the secondary-basket mapping doesn't list);
+ *  - already-loaded lines whose origin was dropped by the old parser fall back to the quality being
+ *    a Kenya basket (undercounts the primary-only codes until the P526 is re-imported).
+ * `kenyaCodes` = the loaded basket mapping's secondary codes.
+ */
+export function kenyaClassifier(lines: ComtrasLine[], kenyaCodes?: Set<string>): (l: ComtrasLine) => boolean {
+  const kenyaOrigins = new Set<string>();
+  if (kenyaCodes) for (const l of lines) if (l.origin && !/kenya/i.test(l.origin) && kenyaCodes.has(l.quality)) kenyaOrigins.add(l.origin);
+  return (l) => /kenya/i.test(l.origin) || kenyaOrigins.has(l.origin) || (!!kenyaCodes && kenyaCodes.has(l.quality));
+}
+
+/** Finance's BRIC total and what goes into it. Pass the basket codes so a numeric-origin P526 reads. */
+export function bricTotals(lines: ComtrasLine[], kenyaCodes?: Set<string>) {
   const sum = (f: (l: ComtrasLine) => boolean) => lines.filter(f).reduce((s, l) => s + l.bags60, 0);
-  const kenya = (l: ComtrasLine) => /kenya/i.test(l.origin);
+  const kenya = kenyaClassifier(lines, kenyaCodes);
   const inventory = sum((l) => l.lineType === "Inventory" && kenya(l));
   const longs = sum((l) => l.lineType === "Longs" && kenya(l));
   return {

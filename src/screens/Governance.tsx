@@ -12,8 +12,8 @@ const TONE: Record<KpiStatus, Tone> = {
 const month = (iso: string) => (iso ? new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }) : "");
 
 /**
- * Governance KPIs: whether each stock take met NKG's SOP and business-case targets. Worked out
- * from the Hub's own data while the stock take is open; frozen when Finance signs (stk_kpisnapshot).
+ * Governance KPIs: whether each stock take met NKG's SOP, business-case and governance-tracker targets.
+ * Worked out from the Hub's own data while the stock take is open; frozen when Finance signs (stk_kpisnapshot).
  */
 export default function Governance() {
   const store = useStore();
@@ -36,7 +36,7 @@ export default function Governance() {
     <div className="page">
       <PageHead
         title="Governance"
-        sub="Whether the stock take met its targets: NKG's SOP KPI register (stock variance, reconciliation by the 8th, aged items) and the stock take SOP and business case (coverage, blind counting, closure, days to sign-off). Worked out from this app's own records; frozen when Finance signs, so a month's result can't change afterwards."
+        sub="Whether the stock take met its targets: NKG's SOP KPI register (stock variance, reconciliation by the 8th, aged items), the stock take SOP and business case (coverage, blind counting, closure, days to sign-off), and the governance tracker (completion, count accuracy, frequency, audit readiness). Worked out from this app's own records; frozen when Finance signs, so a month's result can't change afterwards."
       />
 
       {!kpis.length ? (

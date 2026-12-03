@@ -35,6 +35,11 @@ export const Stk_countlinesstk_reason = {
   614500007: 'Not sure, supervisor to check'
 } as const;
 export type Stk_countlinesstk_reason = keyof typeof Stk_countlinesstk_reason;
+export const Stk_countlinesstk_role = {
+  614500000: 'Dispatch',
+  614500001: 'Receive'
+} as const;
+export type Stk_countlinesstk_role = keyof typeof Stk_countlinesstk_role;
 
 export interface Stk_countlinesBase {
   importsequencenumber?: number;
@@ -45,6 +50,7 @@ export interface Stk_countlinesBase {
   stk_bags60?: number;
   stk_batch?: string;
   stk_category?: Stk_countlinesstk_category;
+  stk_role?: Stk_countlinesstk_role;
   stk_clientid?: string;
   stk_countedon?: string;
   stk_countlineid: string;
@@ -78,6 +84,7 @@ export interface Stk_countlines extends Stk_countlinesBase {
   statecodename?: string;
   statuscodename?: string;
   stk_categoryname?: string;
+  stk_rolename?: string;
   stk_isblindname?: string;
   stk_isfoundname?: string;
   stk_isothername?: string;

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Search, Sparkles } from "lucide-react";
-import { allLines, can, site } from "../data/repository";
+import { allLines, site } from "../data/repository";
 import { useStore } from "../data/store";
 import type { RootCause, Variance } from "../data/types";
 import { Chip, Code, Diff, PageHead, ReadOnly, Tabs, n, signed, type Tone } from "../ui/kit";
@@ -33,7 +33,7 @@ const STATE: Record<Variance["state"], { label: string; tone: Tone }> = {
 
 export default function Variances() {
   const store = useStore();
-  const allowed = can(store.role, "Decide variance causes");
+  const allowed = store.can("Decide variance causes");
   const [filter, setFilter] = useState<Variance["state"] | "all">("open");
   const [causeFilter, setCauseFilter] = useState<RootCause | "all">("all");
   const [q, setQ] = useState("");

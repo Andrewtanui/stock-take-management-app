@@ -48,6 +48,8 @@ export const IBERO_BAYS = LAYOUTS.IBR.bayTo;
 
 const ZONE_RE = /^([A-Z])(?:\/([A-Z]))?-(\d{2})(?:\/(\d{2}))?-(\d+)$/;
 const SECTION_RE = /^([A-Z])(?:\/([A-Z]))?(?:(\d{1,2})-(\d{1,2}))?$/;
+// Bay-column token "#N" (ISS-53): the whole bay N down every row of a building.
+const BAY_RE = /^#(\d{1,2})$/;
 
 /** A location code read apart: rows, bays and the zone (stack position in the bay). */
 export interface Location {
@@ -88,11 +90,21 @@ export interface Section {
   between: boolean;
   bayFrom: number;
   bayTo: number;
+  /** ISS-53 bay-column token "#N": the bay number this section is, across every row. Undefined for row sections. */
+  bay?: number;
 }
 
 export function parseSection(token: string, site = "IBR"): Section | null {
   const l = layoutOf(site);
   const t = token.trim().toUpperCase();
+  // Bay-column token "#N": bay N down every row of the building (between-rows stacks fold into their
+  // first bay, so they're included). It belongs to no single row, so the home-row rule won't apply.
+  const bm = t.match(BAY_RE);
+  if (bm) {
+    const bay = +bm[1];
+    if (bay < l.bayFrom || bay > l.bayTo) return null;
+    return { token: t, row: "", rowTo: "", between: false, bayFrom: bay, bayTo: bay, bay };
+  }
   const m = t.match(SECTION_RE);
   if (!m) return null;
   const row = m[1];
@@ -117,6 +129,8 @@ export function zoneInSection(zone: string, token: string, site = "IBR") {
   const z = parseZone(zone);
   const s = parseSection(token, site);
   if (!z || !s || !zoneFits(zone, site)) return false;
+  // Bay column: any row (including between-rows), matched by the stack's first bay.
+  if (s.bay != null) return z.bay === s.bay;
   return z.between === s.between && z.row === s.row && z.rowTo === s.rowTo && z.bay >= s.bayFrom && z.bay <= s.bayTo;
 }
 
@@ -125,7 +139,8 @@ export const zoneInSections = (zone: string, tokens: string[], site = "IBR") => 
 /** Rows a section touches: one, or two for a between-rows section. */
 export function sectionRows(token: string, site = "IBR") {
   const s = parseSection(token, site);
-  return s ? (s.between ? [s.row, s.rowTo] : [s.row]) : [];
+  if (!s || s.bay != null) return []; // a bay column belongs to no single row
+  return s.between ? [s.row, s.rowTo] : [s.row];
 }
 
 const wholeRow = (s: Section, l: Layout) => s.bayFrom === l.bayFrom && s.bayTo === l.bayTo;
@@ -135,6 +150,7 @@ export function sectionWords(token: string, site = "IBR") {
   const l = layoutOf(site);
   const s = parseSection(token, site);
   if (!s) return token;
+  if (s.bay != null) return `Bay ${s.bay}`;
   const rows = s.between ? `Between rows ${s.row} and ${s.rowTo}` : `Row ${s.row}`;
   return wholeRow(s, l) ? rows : `${rows}, bays ${s.bayFrom}–${s.bayTo}`;
 }
@@ -146,6 +162,11 @@ export function sortSections(tokens: string[], site = "IBR") {
     const x = parseSection(a, site);
     const y = parseSection(b, site);
     if (!x || !y) return a.localeCompare(b);
+    // Bay-column tokens sort among themselves by bay number (and before row sections, if ever mixed).
+    if (x.bay != null || y.bay != null) {
+      if (x.bay != null && y.bay != null) return x.bay - y.bay;
+      return x.bay != null ? -1 : 1;
+    }
     return l.rows.indexOf(x.row) - l.rows.indexOf(y.row) || Number(x.between) - Number(y.between) || x.bayFrom - y.bayFrom;
   });
 }
@@ -159,11 +180,13 @@ export function sectionsWords(tokens: string[], site = "IBR") {
   const whole = (x: Section) => wholeRow(x, l);
   const and = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
   const bays = (x: Section) => (whole(x) ? "" : `, bays ${x.bayFrom}–${x.bayTo}`);
-  const rows = ss.filter((x) => !x.between && whole(x)).map((x) => x.row);
+  const bayNums = ss.filter((x) => x.bay != null).map((x) => String(x.bay));
+  const rows = ss.filter((x) => x.bay == null && !x.between && whole(x)).map((x) => x.row);
   return [
+    ...(bayNums.length ? [`${bayNums.length === 1 ? "bay" : "bays"} ${and(bayNums)}`] : []),
     ...(rows.length ? [`${rows.length === 1 ? "row" : "rows"} ${and(rows)}`] : []),
-    ...ss.filter((x) => !x.between && !whole(x)).map((x) => `row ${x.row}${bays(x)}`),
-    ...ss.filter((x) => x.between).map((x) => `between ${x.row} and ${x.rowTo}${bays(x)}`),
+    ...ss.filter((x) => x.bay == null && !x.between && !whole(x)).map((x) => `row ${x.row}${bays(x)}`),
+    ...ss.filter((x) => x.bay == null && x.between).map((x) => `between ${x.row} and ${x.rowTo}${bays(x)}`),
   ].join("; ");
 }
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { bricBridge, type ReconInput } from "../data/recon";
 import { bridgeProposals, type Proposal } from "../data/bridge-proposals";
-import { SITES, allLines, can } from "../data/repository";
+import { SITES, allLines } from "../data/repository";
 import { useStore } from "../data/store";
 import type { ReconItem } from "../data/types";
 import { n } from "../ui/kit";
@@ -16,7 +16,7 @@ const neg = (x: number) => (x < 0 ? `(${bags(-x)})` : bags(x));
  */
 export default function BricBridge({ input }: { input: ReconInput }) {
   const store = useStore();
-  const allowed = can(store.role, "Reconciling items");
+  const allowed = store.can("Reconciling items");
   const b = bricBridge(input, store.reconItems);
   const [kind, setKind] = useState<ReconItem["kind"]>("Reconciling item");
   const [label, setLabel] = useState("");
@@ -48,6 +48,7 @@ export default function BricBridge({ input }: { input: ReconInput }) {
     lines: allLines(),
     sites: SITES,
     items: store.reconItems,
+    basketCodes: new Set(store.baskets.map((b) => b.code)),
   });
   const open = proposals.filter((p) => !p.onBridge && !p.similar?.length);
   // Typed items that only share a warehouse name in their label are shown, never removed.

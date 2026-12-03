@@ -1,8 +1,8 @@
 import { Fragment, useState } from "react";
 import { MessageSquare } from "lucide-react";
-import { can, site } from "../data/repository";
+import { site } from "../data/repository";
 import { useStore } from "../data/store";
-import type { CountRow, SheetStatus } from "../data/types";
+import type { CountRow, SheetStatus, SiteCode } from "../data/types";
 import { Chip, PageHead, ReadOnly, Tabs, n, type Tone } from "../ui/kit";
 import { PhotoButton } from "../ui/PhotoButton";
 
@@ -11,11 +11,21 @@ const LABEL: Record<SheetStatus, string> = { "In progress": "In progress", Submi
 
 export default function Approvals() {
   const store = useStore();
-  const allowed = can(store.role, "Approve or reject count sheets");
+  const allowed = store.can("Approve or reject count sheets");
   const [tab, setTab] = useState<SheetStatus | "all">("Submitted");
-  const rows = store.sheets.filter((s) => tab === "all" || s.status === tab);
+  const [wh, setWh] = useState<SiteCode | "all">("all");
+  // 100% (zero-out): dispatch counts are the origin handover record and never wait for approval —
+  // only the receiver's counts (the physical system of record) are approved here. On monthly/ad-hoc
+  // takes nothing has a crew, so every sheet stays in the queue.
+  const queue = store.sheets.filter((s) => s.role !== "dispatch");
+  const dispatchHidden = store.sheets.filter((s) => s.role === "dispatch").length;
+  // One tab per warehouse so a counter's Ibero and third-party sheets don't blur together in the list.
+  const warehouses = [...new Set(queue.map((x) => x.site))];
+  const firstOf = (t: SheetStatus | "all", w: SiteCode | "all") =>
+    queue.find((x) => (t === "all" || x.status === t) && (w === "all" || x.site === w))?.id;
+  const rows = queue.filter((x) => (tab === "all" || x.status === tab) && (wh === "all" || x.site === wh));
   const [sel, setSel] = useState<string | undefined>(rows[0]?.id);
-  const s = store.sheets.find((x) => x.id === sel);
+  const s = queue.find((x) => x.id === sel);
   const [comment, setComment] = useState("");
 
   return (
@@ -26,16 +36,37 @@ export default function Approvals() {
       />
       {!allowed && <ReadOnly who="Operations Admin or the Warehouse Manager" />}
 
+      {dispatchHidden > 0 && (
+        <p className="hint">
+          100% (zero-out) count: only the <strong>receive</strong> crew's counts are approved here — they are the physical system of record. The{" "}
+          <strong>dispatch</strong> crew's {dispatchHidden} sheet{dispatchHidden === 1 ? "" : "s"} (the origin handover record) don't need approval and aren't listed.
+        </p>
+      )}
+
+      {warehouses.length > 1 && (
+        <Tabs<SiteCode | "all">
+          value={wh}
+          onChange={(w) => {
+            setWh(w);
+            setSel(firstOf(tab, w));
+          }}
+          items={[
+            ["all", "All warehouses", queue.length],
+            ...warehouses.map((c): [SiteCode | "all", string, number] => [c, site(c).short, queue.filter((x) => x.site === c).length]),
+          ]}
+        />
+      )}
+
       <Tabs
         value={tab}
         onChange={(t) => {
           setTab(t);
-          setSel(store.sheets.find((x) => t === "all" || x.status === t)?.id);
+          setSel(firstOf(t, wh));
         }}
         items={(["Submitted", "Rejected", "Approved", "all"] as const).map((k) => [
           k,
           k === "all" ? "All" : LABEL[k],
-          k === "all" ? store.sheets.length : store.sheets.filter((x) => x.status === k).length,
+          k === "all" ? (wh === "all" ? queue.length : queue.filter((x) => x.site === wh).length) : queue.filter((x) => x.status === k && (wh === "all" || x.site === wh)).length,
         ])}
       />
 

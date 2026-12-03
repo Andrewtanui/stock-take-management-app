@@ -8,6 +8,7 @@ export * as AnnotationsModel from './models/AnnotationsModel';
 export * as AuditsModel from './models/AuditsModel';
 export * as CommonModels from './models/CommonModels';
 export * as IBKYF11_HubaskstheStockAssistantModel from './models/IBKYF11_HubaskstheStockAssistantModel';
+export * as RolesModel from './models/RolesModel';
 export * as Stk_allocationrunsModel from './models/Stk_allocationrunsModel';
 export * as Stk_assignmentsModel from './models/Stk_assignmentsModel';
 export * as Stk_basketmapsModel from './models/Stk_basketmapsModel';
@@ -41,12 +42,14 @@ export * as Stk_weighticketsModel from './models/Stk_weighticketsModel';
 export * as Stk_xbsimportsModel from './models/Stk_xbsimportsModel';
 export * as Stk_xbslinesModel from './models/Stk_xbslinesModel';
 export * as Stk_xbsstuffingsModel from './models/Stk_xbsstuffingsModel';
+export * as SystemuserrolescollectionModel from './models/SystemuserrolescollectionModel';
 export * as SystemusersModel from './models/SystemusersModel';
 
 // Services
 export * from './services/AnnotationsService';
 export * from './services/AuditsService';
 export * from './services/IBKYF11_HubaskstheStockAssistantService';
+export * from './services/RolesService';
 export * from './services/Stk_allocationrunsService';
 export * from './services/Stk_assignmentsService';
 export * from './services/Stk_basketmapsService';
@@ -80,4 +83,5 @@ export * from './services/Stk_weighticketsService';
 export * from './services/Stk_xbsimportsService';
 export * from './services/Stk_xbslinesService';
 export * from './services/Stk_xbsstuffingsService';
+export * from './services/SystemuserrolescollectionService';
 export * from './services/SystemusersService';

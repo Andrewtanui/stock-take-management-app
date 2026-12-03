@@ -117,6 +117,8 @@ export function level1Settings(rows: { stk_name: string; stk_value?: string | nu
     unitOnlyKg: num("AutoUnitOnlyKg", AUTO_DEFAULTS.unitOnlyKg),
     highBags: num("ExceptionHighBags", AUTO_DEFAULTS.highBags),
     lowBags: num("ExceptionLowBags", AUTO_DEFAULTS.lowBags),
+    recountMinBags: num("AutoRecountMinBags", AUTO_DEFAULTS.recountMinBags),
+    recountOnlyWhenReady: flag("AutoRecountWhenReady", AUTO_DEFAULTS.recountOnlyWhenReady),
   };
   return {
     auto,
@@ -271,9 +273,9 @@ export async function syncVariances(
   siteIdOf: Map<SiteCode, string>,
   thirdParty: Set<SiteCode>,
 ) {
-  type Row = { stk_varianceid: string; stk_name: string; _stk_site_value?: string; _stk_stack_value?: string; stk_outturn?: string; stk_countedunits?: number; stk_expectedunits?: number; stk_countedkg?: number; stk_expectedkg?: number; stk_state?: number; _stk_countline_value?: string; stk_lotkey?: string };
+  type Row = { stk_varianceid: string; stk_name: string; _stk_site_value?: string; _stk_stack_value?: string; stk_outturn?: string; stk_countedunits?: number; stk_expectedunits?: number; stk_countedkg?: number; stk_expectedkg?: number; stk_state?: number; _stk_countline_value?: string; stk_lotkey?: string; stk_suggestedcause?: number };
   const existing = await db.list<Row>("stk_variances", {
-    select: ["stk_varianceid", "stk_name", "_stk_site_value", "_stk_stack_value", "stk_outturn", "stk_countedunits", "stk_expectedunits", "stk_countedkg", "stk_expectedkg", "stk_state", "_stk_countline_value", "stk_lotkey"],
+    select: ["stk_varianceid", "stk_name", "_stk_site_value", "_stk_stack_value", "stk_outturn", "stk_countedunits", "stk_expectedunits", "stk_countedkg", "stk_expectedkg", "stk_state", "_stk_countline_value", "stk_lotkey", "stk_suggestedcause"],
     filter: `_stk_stocktake_value eq ${ctx.stockTakeId}`,
   });
   const siteCodeOf = new Map([...siteIdOf.entries()].map(([k, v]) => [v, k]));
@@ -340,7 +342,12 @@ export async function syncVariances(
         if (isDuplicateKey(e as Error)) next--;
         else throw new Error(`Couldn't record a variance for ${d.outturn}: ${(e as Error).message}`);
       }
-    } else if ((had.stk_state === open || had.stk_state === recountSent) && (had.stk_countedunits !== d.countedUnits || had.stk_expectedunits !== d.expectedUnits)) {
+    } else if (
+      (had.stk_state === open || had.stk_state === recountSent) &&
+      (had.stk_countedunits !== d.countedUnits || had.stk_expectedunits !== d.expectedUnits || had.stk_suggestedcause !== fields.stk_suggestedcause)
+    ) {
+      // Refresh an undecided variance when its figures OR its suggested cause change (e.g. a rule
+      // relabel: "unposted receipt" -> location mismatch). One update, then stable.
       await db.update("stk_variances", had.stk_varianceid, fields);
     }
   }
@@ -349,6 +356,20 @@ export async function syncVariances(
 /* ---------- 2. who can do a blind recount ---------- */
 
 /** Counter profiles and allocation runs: who is counting, so a recount goes to someone else. */
+/** ISS-53: parse the PathBays setting into skip bays per building — JSON `{"IBR":[2,13]}` or a plain list `2,13` (taken as the Export Warehouse). */
+function parsePathBays(text?: string): Partial<Record<SiteCode, Set<number>>> {
+  const t = (text ?? "").trim();
+  if (!t) return {};
+  const out: Partial<Record<SiteCode, Set<number>>> = {};
+  if (t.startsWith("{")) {
+    const o = parseJson<Record<string, number[]>>(t, {});
+    for (const [k, v] of Object.entries(o)) out[k as SiteCode] = new Set((v ?? []).filter((n) => n > 0));
+  } else {
+    out.IBR = new Set(t.split(/[,\s]+/).map(Number).filter((n) => n > 0));
+  }
+  return out;
+}
+
 export async function readAllocation(
   db: Level1Db,
   stockTakeId: string,
@@ -397,8 +418,11 @@ export async function readAllocation(
   if (previous) for (const row of toRun(previous).plan.rows) lastAreas[row.counterId] = row.areas.map((a) => a.key.replace(/#\d+$/, ""));
   const rulesText = settingRows.find((x) => x.stk_name === "AllocationRules")?.stk_value;
   const rules: AllocRules = { homeArea: true, rotation: true, thirdPartyClearance: true, ...parseJson<Partial<AllocRules>>(rulesText, {}) };
+  // ISS-53 walkway/skip bays, left out of the bay-column allocation. Setting "PathBays" is either a
+  // JSON map {"IBR":[2,13]} or a plain list "2,13" (taken as the Export Warehouse).
+  const pathBays = parsePathBays(settingRows.find((x) => x.stk_name === "PathBays")?.stk_value);
   const people = peopleRows.filter((u) => u.fullname && !u.fullname.startsWith("#")).map((u) => ({ id: u.systemuserid, name: u.fullname! }));
-  return { profiles, runs, lastAreas, rules, people };
+  return { profiles, runs, lastAreas, rules, people, pathBays };
 }
 
 /** Open recounts per person, so the next one goes to whoever has fewest. */
@@ -425,11 +449,13 @@ export async function autoDecide(
   siteShort: (c: SiteCode) => string,
   settings: AutoSettings,
   allocation: AllocationData,
+  /** Whether counting is finished — blind recounts are held until then when recountOnlyWhenReady is on. */
+  countComplete = true,
 ): Promise<number> {
   if (!settings.on) return 0;
-  type Row = { stk_varianceid: string; stk_name: string; stk_lotkey?: string; stk_state?: number; stk_suggestedcause?: number; stk_suggestionwhy?: string; stk_outturn?: string; stk_expectedunits?: number; stk_countedunits?: number; stk_expectedkg?: number; stk_countedkg?: number; _stk_site_value?: string; _stk_stack_value?: string; _stk_countline_value?: string; stk_decidedon?: string };
+  type Row = { stk_varianceid: string; stk_name: string; stk_lotkey?: string; stk_state?: number; stk_suggestedcause?: number; stk_suggestionwhy?: string; stk_outturn?: string; stk_expectedunits?: number; stk_countedunits?: number; stk_expectedkg?: number; stk_countedkg?: number; _stk_site_value?: string; _stk_stack_value?: string; _stk_countline_value?: string; stk_decidedon?: string; _stk_decidedby_value?: string };
   const vrows = await db.list<Row>("stk_variances", {
-    select: ["stk_varianceid", "stk_name", "stk_lotkey", "stk_state", "stk_suggestedcause", "stk_suggestionwhy", "stk_outturn", "stk_expectedunits", "stk_countedunits", "stk_expectedkg", "stk_countedkg", "_stk_site_value", "_stk_stack_value", "_stk_countline_value", "stk_decidedon"],
+    select: ["stk_varianceid", "stk_name", "stk_lotkey", "stk_state", "stk_suggestedcause", "stk_suggestionwhy", "stk_outturn", "stk_expectedunits", "stk_countedunits", "stk_expectedkg", "stk_countedkg", "_stk_site_value", "_stk_stack_value", "_stk_countline_value", "stk_decidedon", "_stk_decidedby_value"],
     filter: `_stk_stocktake_value eq ${ctx.stockTakeId} and (stk_state eq ${code(Stk_variancesstk_state, "Open")} or stk_state eq ${code(Stk_variancesstk_state, "Recount sent")})`,
   });
   if (!vrows.length) return 0;
@@ -450,7 +476,11 @@ export async function autoDecide(
       cause: (label(Stk_variancesstk_suggestedcause, r.stk_suggestedcause) ?? "Not yet known") as RootCause,
       suggestion: r.stk_suggestionwhy,
       state: r.stk_state === recountState ? "recount" : "open",
-      decided: !!r.stk_decidedon,
+      // Only a *human* decision (which stamps a decider) freezes a variance out of the rules. The engine's
+      // own auto-decisions stamp stk_decidedon with no decider; when such a variance is later re-opened
+      // (e.g. a recount returned, or a supervisor moved it back to "needs a decision"), it must flow back
+      // through the rules — the `state==="open"` filter already keeps in-flight auto decisions out.
+      decided: !!r.stk_decidedon && !!r._stk_decidedby_value,
     };
   });
   const movedRows = await db.list<Row>("stk_variances", {
@@ -466,7 +496,7 @@ export async function autoDecide(
     expectedKg: r.stk_expectedkg ?? undefined,
     countedKg: r.stk_countedkg ?? undefined,
   }));
-  const plan = planAutoDecisions(vs, facts, thirdParty, settings, siteShort, moved);
+  const plan = planAutoDecisions(vs, facts, thirdParty, settings, siteShort, moved, countComplete);
   if (!plan.length) return 0;
 
   const now = new Date().toISOString();
@@ -711,6 +741,22 @@ async function saveL1Pdf(db: Level1Db, stockTakeId: string, name: string, input:
 }
 
 /**
+ * Counting is finished (for the blind-recount guard): every Ibero stack XBS has stock on is submitted
+ * or approved, and every third-party site XBS has stock at is closed. This is the counting half of the
+ * close check (close-count.ts), without the recount/variance parts, so it can be worked out before the
+ * automatic decisions run. Shared by the engine (runLevel1) and the Hub so both hold recounts alike.
+ */
+export function countingComplete(o: { lines: XbsLine[]; stackRows: StackRow[]; emptySites: EmptySite[]; thirdParty: Set<SiteCode>; countLines: number }): boolean {
+  if (!o.countLines) return false;
+  const done = new Set(["Submitted", "Approved"]);
+  const submitted = new Set(o.stackRows.filter((r) => done.has(label(Stk_stacksstk_status, r.stk_status) ?? "")).map((r) => r.stk_name));
+  const iberoStacks = [...new Set(o.lines.filter((l) => !o.thirdParty.has(l.wh) && l.z && parseZone(l.z)).map((l) => l.z!))];
+  const tpSites = [...new Set(o.lines.filter((l) => o.thirdParty.has(l.wh)).map((l) => l.wh))];
+  const closed = new Set(o.emptySites.map((e) => e.site));
+  return iberoStacks.every((s) => submitted.has(s)) && tpSites.every((s) => closed.has(s));
+}
+
+/**
  * Checks whether counting is finished on the active stock take; if it is (and AutoCloseCount
  * is on), moves it to Reconciliation and writes the Level 1 summary that flow F10 sends.
  */
@@ -807,10 +853,10 @@ export interface Level1Report {
  * variances from the count, automatic decisions and recounts, then the count close.
  */
 export async function runLevel1(db: Level1Db, stockTakeId: string): Promise<Level1Report> {
-  type StockTakeRow = { stk_stocktakeid: string; stk_name: string; stk_status?: number; _stk_import_value?: string; stk_countclosedon?: string; stk_l1summary?: string };
+  type StockTakeRow = { stk_stocktakeid: string; stk_name: string; stk_status?: number; stk_type?: number; _stk_import_value?: string; stk_countclosedon?: string; stk_l1summary?: string };
   type SiteRow = { stk_siteid: string; stk_code: string; stk_name: string; stk_shortname?: string; stk_isthirdparty?: boolean; stk_manualentry?: boolean };
   const [[active], siteRows, settingRows] = await Promise.all([
-    db.list<StockTakeRow>("stk_stocktakes", { select: ["stk_stocktakeid", "stk_name", "stk_status", "_stk_import_value", "stk_countclosedon", "stk_l1summary"], filter: `stk_stocktakeid eq ${stockTakeId}` }),
+    db.list<StockTakeRow>("stk_stocktakes", { select: ["stk_stocktakeid", "stk_name", "stk_status", "stk_type", "_stk_import_value", "stk_countclosedon", "stk_l1summary"], filter: `stk_stocktakeid eq ${stockTakeId}` }),
     db.list<SiteRow>("stk_sites", { select: ["stk_siteid", "stk_code", "stk_name", "stk_shortname", "stk_isthirdparty", "stk_manualentry"] }),
     db.list<{ stk_name: string; stk_value?: string }>("stk_settings", { select: ["stk_name", "stk_value"] }),
   ]);
@@ -840,15 +886,19 @@ export async function runLevel1(db: Level1Db, stockTakeId: string): Promise<Leve
   const who = new Map(peopleRows.map((u) => [u.systemuserid, u.fullname ?? "Someone"]));
   const nm = (id?: string) => (id ? (who.get(id) ?? "Someone") : "");
 
-  // 1. variances from the count
+  // 1. variances from the count. 100% (zero-out): the monthly stack-by-stack engine doesn't apply —
+  // coffee moved on purpose, so it would flag every receive line. The 100% reconciliation (receiver
+  // vs XBS by outturn) and the location-change list live in the reports, not as variances/exceptions.
+  const is100 = active.stk_type === 614500001;
   const { stackOf, submittedStacks, facts, emptySites } = level1Facts({ stackRows, countRows, recountRows, siteCode, nm });
-  const drafts = draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
+  const drafts = is100 ? [] : draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
   await syncVariances(db, ctx, drafts, stackRows, countRows, siteIdOf, thirdParty);
 
   // 2. automatic decisions and blind recounts
   const allocation = await readAllocation(db, stockTakeId, settingRows, peopleRows, new Map(siteRows.map((r) => [r.stk_siteid, r.stk_code as SiteCode])));
   allocation.openRecounts = openRecountsOf(recountRows);
-  const decided = await autoDecide(db, ctx, facts, countRows, thirdParty, siteCode, siteShort, l1.auto, allocation);
+  const countComplete = countingComplete({ lines, stackRows, emptySites, thirdParty, countLines: countRows.length });
+  const decided = await autoDecide(db, ctx, facts, countRows, thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete);
   // 2b. evidence on weight-loss exceptions, from the XBS transfer and ticket reports when loaded
   await addEvidence(db, ctx, sites);
 

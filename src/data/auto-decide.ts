@@ -6,6 +6,8 @@
 //   A  the same outturn over and short across stacks/warehouses, netting to about 0
 //        -> accepted: bags moved, XBS location to fix (Warehouse gets the list)
 //        (or netting by weight, within AutoUnitOnlyKg or 1%, when the units differ: bagged differently)
+//   A2 same lot, an over at a zone XBS doesn't list paired one-to-one by weight with a short of that lot
+//        at another zone -> both accepted as moved, even when the whole outturn doesn't net (zone mislabel)
 //   B  bag count matches XBS, weight off by less than the weight-loss threshold
 //        -> accepted: pocket / unit difference
 //   C  bag count matches, weight under by the threshold or more -> weight-loss exception
@@ -19,7 +21,13 @@
 //        that lot short by the same weight at the same site -> both accepted (the bags are there;
 //        correct the number on the count); otherwise -> "wrong lot number" exception (Warehouse)
 //   D2 counted but not in XBS anywhere -> "found, not in XBS" exception
-//   D3 anything else -> blind recount by a different counter
+//   D3 a difference of AutoRecountMinBags 60 kg bags or more, not otherwise explained -> blind recount
+//        by a different counter; a smaller difference -> the warehouse's low-priority list, no recount
+// An outturn already sent for a blind recount is never auto-recounted a second time (the repeat lands
+// at a different zone and loops): it goes back to the supervisor instead.
+// A blind recount is also held back (-> supervisor) when the difference is a partial delivery (the rest
+// is still at a third party, so recounting this spot can't find it), or, with recountOnlyWhenReady on,
+// while counting is still running (a recount could chase a lot still being counted).
 // After a blind recount (a recount line exists for the lot):
 //   matches XBS          -> accepted (done in syncVariances: the difference disappears)
 //   repeats the previous count -> exception with the suggested cause
@@ -44,9 +52,16 @@ export interface AutoSettings {
   highBags: number;
   /** An exception this many bags or fewer is Low and goes on its warehouse's list (ExceptionLowBags). */
   lowBags: number;
+  /** A difference under this many 60 kg bags, not otherwise explained, is parked on the low-priority
+   * list instead of a blind recount (AutoRecountMinBags). 0 keeps the old "recount everything" behaviour. */
+  recountMinBags: number;
+  /** Hold blind recounts until counting is finished (AutoRecountWhenReady). While the count is still
+   * running, a would-be recount can chase a lot still being counted and bounce back, so it waits for
+   * the supervisor until the count is ready to close. false recounts straight away, mid-count. */
+  recountOnlyWhenReady: boolean;
 }
 
-export const AUTO_DEFAULTS: AutoSettings = { on: true, weightLossKg: 20, netUnits: 1, acceptPocket: true, unitOnlyKg: 5, highBags: 10, lowBags: 2 };
+export const AUTO_DEFAULTS: AutoSettings = { on: true, weightLossKg: 20, netUnits: 1, acceptPocket: true, unitOnlyKg: 5, highBags: 10, lowBags: 2, recountMinBags: 3, recountOnlyWhenReady: true };
 
 /** Priority of an exception by its size in 60 kg bags. */
 export const priorityFor = (bags: number, s: Pick<AutoSettings, "highBags" | "lowBags"> = AUTO_DEFAULTS): Priority =>
@@ -102,6 +117,9 @@ export function planAutoDecisions(
   siteShort: (c: SiteCode) => string = (c) => c,
   /** Lots already accepted as moved: a pair half decided when Level 1 was interrupted finishes against them. */
   moved: MovedSide[] = [],
+  /** Whether counting is finished (every Ibero stack submitted, every third-party site closed). When
+   * false and recountOnlyWhenReady is on, blind recounts are held for the supervisor instead. */
+  countComplete = true,
 ): AutoAction[] {
   if (!s.on) return [];
   const out: AutoAction[] = [];
@@ -154,6 +172,31 @@ export function planAutoDecisions(
       });
   }
 
+  // A2: per-pair zone move. The whole outturn may not net (another part is still uncounted, or a third
+  // mislabelled zone throws the total off), but an over at a zone XBS doesn't list often pairs one-to-one
+  // with a short of the SAME lot at another zone by weight: the lot sits at a different zone than XBS
+  // records (Dec 2026: 03KP1007 counted 54 bags at E-12/13-1 where XBS has none, vs 53 at E-12/13-3 not
+  // counted). Match greedily by closest weight and accept both, even when the outturn doesn't net.
+  for (const [outturn, mine] of byOutturn) {
+    // Over: counted where XBS has nothing. Short: XBS has the lot here but nothing was counted at it.
+    const overs = mine.filter((v) => !done.has(v.id) && v.expectedUnits === 0 && v.countedKg > 0).sort((a, b) => b.countedKg - a.countedKg);
+    const shorts = mine.filter((v) => !done.has(v.id) && v.countedUnits === 0 && v.expectedKg > 0);
+    for (const over of overs) {
+      let best: AutoVariance | undefined, bestDiff = Infinity;
+      for (const sh of shorts) {
+        if (done.has(sh.id)) continue;
+        const diff = Math.abs(over.countedKg - sh.expectedKg); // the counted weight vs the short zone's XBS weight
+        if (diff <= Math.max(s.unitOnlyKg, sh.expectedKg * 0.01) && diff < bestDiff) { best = sh; bestDiff = diff; }
+      }
+      if (!best) continue;
+      const du = over.countedUnits - best.expectedUnits, dkg = over.countedKg - best.expectedKg;
+      const tail = Math.abs(du) >= 1 || Math.abs(dkg) >= 1 ? ` (${signed(du)} bag / ${signed(dkg)} kg pocket difference on the move).` : ".";
+      const why = `Decided automatically (moved within the warehouse): ${outturn} was counted ${n(over.countedUnits)} bags at ${over.stack || "a zone"} where XBS has none, matching the ${n(best.expectedUnits)} bags XBS has at ${best.stack || "another zone"} (not counted there). The lot is at a different zone than XBS records; Warehouse to update the location in XBS${tail}`;
+      add({ id: over.id, act: "accept", cause: "Split lot", rule: "Moved within the warehouse", why });
+      add({ id: best.id, act: "accept", cause: "Split lot", rule: "Moved within the warehouse", why });
+    }
+  }
+
   // W: counted under a mistyped lot number. Before the per-lot rules, so the short side isn't recounted.
   for (const v of fresh) {
     if (done.has(v.id) || v.cause !== "Mapping error" || v.expectedUnits !== 0 || !v.suggestion?.startsWith(WRONG_LOT_MARK)) continue;
@@ -170,6 +213,9 @@ export function planAutoDecisions(
       add({ id: v.id, act: "exception", cause: "Mapping error", rule: "Wrong lot number", dept: "Warehouse",
         why: `Decided automatically (wrong lot number): ${v.suggestion}` });
   }
+
+  // Outturns that already have a blind recount round counted in: never auto-recount them again (D3 guard).
+  const recountedOutturns = new Set(counts.filter((c) => c.recount && !c.other).map((c) => c.outturn.toUpperCase()));
 
   for (const v of fresh) {
     if (done.has(v.id)) continue;
@@ -211,6 +257,37 @@ export function planAutoDecisions(
         why: `Decided automatically (found, not in XBS): ${n(v.countedUnits)} units of ${v.outturn} were counted but XBS has no line for it. Check the tag; if it is right, post the receipt in XBS.` });
       continue;
     }
+    // Guard: this outturn has already been sent for a blind recount. A second automatic recount usually
+    // lands at a different zone (a "new" lot) and loops, so escalate to the supervisor instead.
+    if (recountedOutturns.has(v.outturn.toUpperCase())) {
+      add({ id: v.id, act: "review", cause: v.cause, rule: "Already recounted",
+        why: `${signed(d)} units against XBS, and ${v.outturn} has already had a blind recount. Not recounted again automatically: a second count tends to land at a different zone and loop. Supervisor to reconcile the zones or send a targeted recount.` });
+      continue;
+    }
+    // Materiality: a difference under the recount bar (AutoRecountMinBags, in 60 kg bags) isn't worth a
+    // blind recount; park it on the warehouse's low-priority list instead.
+    const diffBags = Math.abs(dkg) / 60;
+    if (s.recountMinBags > 0 && diffBags < s.recountMinBags) {
+      add({ id: v.id, act: "exception", cause: v.cause, rule: "Under recount threshold",
+        dept: thirdParty.has(v.site) ? "Logistics" : "Warehouse", group: `low:${v.site}`,
+        why: `Decided automatically (small difference): ${signed(d)} units / ${n(diffBags)} bags off XBS, under the ${n(s.recountMinBags)}-bag recount threshold. On the ${siteShort(v.site)} low-priority list rather than a blind recount.` });
+      continue;
+    }
+    // Guard: a partial delivery (the rest is still at a third party) can't be settled by recounting
+    // this location — the bags genuinely aren't all here. Send it to the supervisor to reconcile.
+    if (v.cause === "Partial delivery: rest still at third party") {
+      add({ id: v.id, act: "review", cause: v.cause, rule: "Partial delivery — not recounted",
+        why: `${signed(d)} units against XBS. ${v.outturn} is a partial delivery — the rest is still at a third party — so a blind recount of this location won't reconcile it. Supervisor / Logistics to confirm what is still out.` });
+      continue;
+    }
+    // Guard: counting isn't finished yet. A blind recount now can land on a lot still being counted
+    // (it then bounces back as a "new" difference), so hold it for the supervisor until the count is
+    // ready to close, when every stack is in and a recount reflects the real floor.
+    if (s.recountOnlyWhenReady && !countComplete) {
+      add({ id: v.id, act: "review", cause: v.cause, rule: "Counting not finished",
+        why: `${signed(d)} units against XBS. Not recounted yet: counting isn't finished, so a blind recount now could chase a lot still being counted. It will be recounted once the count is ready to close.` });
+      continue;
+    }
     // D3: a blind recount settles it.
     add({ id: v.id, act: "recount", cause: v.cause, rule: "Blind recount", why: "" });
   }
@@ -234,7 +311,20 @@ export function planAutoDecisions(
     const latest = r!.get(order[order.length - 1])!;
     // Only recount lines: the first count found nothing here (a lot in XBS, not counted), so it was 0.
     const before = order.length > 1 ? r!.get(order[order.length - 2])! : 0;
-    if (latest === v.expectedUnits) continue; // matched: syncVariances accepts it
+    if (latest === v.expectedUnits) {
+      // The blind recount matched the bag count. syncVariances only auto-accepts within MATCH_TOLERANCE
+      // (1 kg), so a residual weight wobble (1 kg up to the threshold) would otherwise stay stuck as
+      // "needs a decision". Decide it here, the same as a first-pass bag match: accept it as a
+      // pocket/unit difference, or raise a weight-loss exception if the weight is at/over the threshold.
+      const dkg = v.countedKg - v.expectedKg;
+      if (dkg <= -s.weightLossKg)
+        add({ id: v.id, act: "exception", cause: "Weight loss: claim from warehouse", rule: "Weight loss (recount)", dept: /^K/i.test(v.outturn) ? "Warehouse" : "Logistics",
+          why: `Decided automatically (weight loss): the blind recount matched the bag count (${v.expectedUnits}) but the weight is ${n(-dkg)} kg under, at or over the ${n(s.weightLossKg)} kg threshold.` });
+      else if (s.acceptPocket)
+        add({ id: v.id, act: "accept", cause: "Pocket / unit difference", rule: "Pocket / unit difference (recount)",
+          why: `Decided automatically (pocket / unit difference): the blind recount matched the bag count (${v.expectedUnits}); the weight differs by ${signed(dkg)} kg, under the ${n(s.weightLossKg)} kg weight-loss threshold.` });
+      continue;
+    }
     if (latest === before)
       add({ id: v.id, act: "exception", cause: v.cause, rule: "Recount confirmed", dept: thirdParty.has(v.site) ? "Logistics" : "Operations",
         why: `Decided automatically (recount confirmed): the blind recount found ${n(latest)} units, the same as the count before it; XBS has ${n(v.expectedUnits)}. The difference is real.` });

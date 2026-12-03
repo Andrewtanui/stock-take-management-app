@@ -35,17 +35,34 @@ export function kindOf(c: Pick<CountRow, "other" | "category" | "outturn">): Sub
 /** The lot a line or register row belongs to: per KDI/KIB for franchise, per type for ex-office, one for sweepings. */
 const refOf = (kind: SubProductKind, ref: string) => (kind === "Clean sweepings" ? "CLEAN SWEEPINGS" : up(ref).replace(/^(KDI|KIB) /, "$1"));
 
-export function compareSubProducts(rows: SubProductRow[], counts: CountRow[], cutOff?: string) {
+export function compareSubProducts(rows: SubProductRow[], counts: CountRow[], cutOff?: string, xbsLines?: readonly { o: string; bg: number; kg?: number }[]) {
+  // A franchise lot (KDI gain or KIB bulked) whose ref is also an XBS outturn is ON SYSTEM - already in
+  // the XBS stock position (and counted as normal stock), so it is NOT off-system sub-product stock.
+  // Keep those out of the Subproducts figure to avoid double-counting, and report them separately so
+  // Finance can see what was excluded and why.
+  const norm = (s: string) => (s ?? "").toUpperCase().replace(/\s+/g, "");
+  // XBS bags per outturn, for outturns that carry stock (whole bags or pocket kg).
+  const xbsBags = new Map<string, number>();
+  for (const l of xbsLines ?? []) if (l.bg > 0 || (l.kg ?? 0) > 0) xbsBags.set(norm(l.o), (xbsBags.get(norm(l.o)) ?? 0) + (l.bg || 0));
+  // On-system only when the XBS lot's quantity is COMPARABLE to the register entry. An XBS lot far bigger
+  // (> 3x + 30 bags) is a different lot that merely shares the outturn number - e.g. KDI6207 is a 1,920-bag
+  // bulk lot in XBS vs a 2-bag franchise gain - so it is NOT this franchise lot.
+  const onXbs = (kind: SubProductKind, ref: string, bags: number) => {
+    if (kind !== "Franchise gains" && kind !== "Franchise bulked") return false;
+    const x = xbsBags.get(norm(ref));
+    return x !== undefined && x <= bags * 3 + 30;
+  };
   const lots = new Map<string, SubProductLot>();
-  const lot = (kind: SubProductKind, ref: string) => {
+  const onSystem = new Map<string, SubProductLot>();
+  const getLot = (map: Map<string, SubProductLot>, kind: SubProductKind, ref: string) => {
     const k = `${kind}|${refOf(kind, ref)}`;
-    const x = lots.get(k) ?? { kind, ref: refOf(kind, ref), bookKg: 0, countedKg: 0 };
-    lots.set(k, x);
+    const x = map.get(k) ?? { kind, ref: refOf(kind, ref), bookKg: 0, countedKg: 0 };
+    map.set(k, x);
     return x;
   };
   for (const r of rows) {
     if ((cutOff && r.on && r.on > cutOff) || !inStock(r)) continue;
-    const x = lot(r.kind, r.ref);
+    const x = getLot(onXbs(r.kind, r.ref, r.kg / 60) ? onSystem : lots, r.kind, r.ref);
     x.bookKg += r.kg;
     x.location ??= r.location;
     x.status ??= r.status;
@@ -54,8 +71,10 @@ export function compareSubProducts(rows: SubProductRow[], counts: CountRow[], cu
   for (const c of currentCounts(counts)) {
     const kind = kindOf(c);
     if (!kind) continue;
-    lot(kind, kind === "Ex-office sweepings" ? c.grade : c.outturn).countedKg += c.kg;
-    counted++;
+    const ref = kind === "Ex-office sweepings" ? c.grade : c.outturn;
+    const on = onXbs(kind, ref, c.kg / 60);
+    getLot(on ? onSystem : lots, kind, ref).countedKg += c.kg;
+    if (!on) counted++;
   }
   const all = [...lots.values()].sort((a, b) => SUBPRODUCT_KINDS.indexOf(a.kind) - SUBPRODUCT_KINDS.indexOf(b.kind) || a.ref.localeCompare(b.ref));
   const kinds = SUBPRODUCT_KINDS.map((kind) => {
@@ -63,7 +82,9 @@ export function compareSubProducts(rows: SubProductRow[], counts: CountRow[], cu
     return { kind, book: xs.reduce((a, x) => a + x.bookKg, 0) / 60, counted: xs.reduce((a, x) => a + x.countedKg, 0) / 60, lots: xs.length };
   });
   const book = kinds.reduce((a, k) => a + k.book, 0);
-  return { kinds, lots: all, book, counted: kinds.reduce((a, k) => a + k.counted, 0), countLines: counted, hasBook: rows.length > 0 };
+  const onLots = [...onSystem.values()].sort((a, b) => a.ref.localeCompare(b.ref));
+  const onSystemBook = onLots.reduce((a, x) => a + x.bookKg, 0) / 60;
+  return { kinds, lots: all, book, counted: kinds.reduce((a, k) => a + k.counted, 0), countLines: counted, hasBook: rows.length > 0, onSystem: { book: onSystemBook, lots: onLots } };
 }
 
 /** Days a sub-product may wait to be bulked or sold before it is flagged (setting SubProductAgeDays; D6). */

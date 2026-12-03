@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { CircleAlert, CircleCheck, FileText, Upload } from "lucide-react";
-import { can } from "../data/repository";
 import { useStore } from "../data/store";
 import type { CountPreview, SiteChoice } from "../data/count-import";
 import type { SiteCode } from "../data/types";
@@ -30,7 +29,7 @@ const signed = (kg: number) => `${kg >= 0 ? "+" : "−"}${bags(Math.abs(kg))}`;
  */
 export default function CountImport() {
   const store = useStore();
-  const allowed = can(store.role, "Import XBS stock");
+  const allowed = store.can("Import XBS stock");
   const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [preview, setPreview] = useState<CountPreview | null>(null);

@@ -2,6 +2,7 @@ import { createContext, useContext, useState } from "react";
 import {
   AlertOctagon,
   BarChart3,
+  CalendarRange,
   ClipboardCheck,
   FileUp,
   FileInput,
@@ -22,7 +23,7 @@ import {
   Target,
 } from "lucide-react";
 import { TODAY } from "./data/repository";
-import { PEOPLE, useStore } from "./data/store";
+import { useStore } from "./data/store";
 import { DATA_KIND } from "./data/source";
 import { SLOGAN } from "./shared/brand";
 import Overview from "./screens/Overview";
@@ -35,6 +36,7 @@ import LiveBoard from "./screens/LiveBoard";
 import Approvals from "./screens/Approvals";
 import Variances from "./screens/Variances";
 import Reconciliation from "./screens/Reconciliation";
+import WeeklyPosition from "./screens/WeeklyPosition";
 import Exceptions from "./screens/Exceptions";
 import SignOff from "./screens/SignOff";
 import Governance from "./screens/Governance";
@@ -60,6 +62,7 @@ export type Page =
   | "approvals"
   | "variances"
   | "recon"
+  | "weekly"
   | "exceptions"
   | "signoff"
   | "governance"
@@ -110,6 +113,7 @@ export default function App() {
       items: [
         { id: "variances", label: "Variances", icon: GitCompareArrows, badge: openVar },
         { id: "recon", label: "Reconciliation", icon: Scale },
+        { id: "weekly", label: "Weekly position", icon: CalendarRange },
         { id: "exceptions", label: "Exceptions", icon: AlertOctagon, badge: overdue },
         { id: "signoff", label: "Sign-off", icon: PenLine },
         { id: "governance", label: "Governance", icon: Target },
@@ -150,6 +154,7 @@ export default function App() {
     approvals: <Approvals />,
     variances: <Variances />,
     recon: <Reconciliation />,
+    weekly: <WeeklyPosition />,
     exceptions: <Exceptions />,
     signoff: <SignOff />,
     governance: <Governance />,
@@ -170,19 +175,15 @@ export default function App() {
             <Menu size={22} aria-hidden />
           </button>
           <Logo sub="Stock Management" />
-          <label className="role">
+          <div className="role" title={store.roles.length ? `Signed in with ${store.roles.join(", ")}` : "You have no stock take role: you can view every screen but can't make changes. Ask IT to assign your role."}>
             <span className="avatar" aria-hidden>
               {store.me.split(" ").map((x) => x[0]).join("")}
             </span>
-            <span className="role-label">Viewing as</span>
-            <select value={store.me} onChange={(e) => store.setPerson(e.target.value)}>
-              {PEOPLE.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name} · {p.gate ?? p.role}
-                </option>
-              ))}
-            </select>
-          </label>
+            <span className="role-who">
+              <span className="role-name">{store.me}</span>
+              <span className="role-roles">{store.roles.length ? store.roles.join(" · ") : "View only — no role"}</span>
+            </span>
+          </div>
           <div className="brand-bar topbar-bar" aria-hidden />
         </header>
 

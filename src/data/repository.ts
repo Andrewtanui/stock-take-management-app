@@ -60,7 +60,7 @@ export const site = (c: SiteCode) => SITES.find((s) => s.code === c)!;
 
 /* ---------- roles & separation of duties ---------- */
 
-export const ROLES: Role[] = ["Operations Admin", "Warehouse Manager", "Trading", "Finance", "IT Admin"];
+export const ROLES: Role[] = ["Operations Admin", "Warehouse Manager", "Trading", "Finance", "Logistics", "IT Admin"];
 
 /** A sign-off gate: one job title on Finance's signature block. */
 export type Gate = "Senior Accountant" | "Chief Accountant" | "Operations Lead" | "Trading Admin Manager" | "Warehouse Manager" | "Country Finance Manager";
@@ -115,13 +115,18 @@ export const PERMISSIONS: { area: string; can: Role[] }[] = [
   { area: "Counter profiles", can: ["Operations Admin", "IT Admin"] },
   { area: "Import XBS stock", can: ["Operations Admin", "IT Admin"] },
   { area: "Approve or reject count sheets", can: ["Operations Admin", "Warehouse Manager"] },
-  { area: "Decide variance causes", can: ["Operations Admin", "Warehouse Manager", "Finance"] },
+  { area: "Decide variance causes", can: ["Operations Admin", "Warehouse Manager", "Finance", "Logistics"] },
   { area: "Request mapping changes", can: ["Trading", "Finance", "Operations Admin"] },
   { area: "Approve mapping changes", can: ["Finance"] },
-  { area: "Warehouses, locations, grades, settings", can: ["IT Admin", "Operations Admin"] },
+  { area: "Warehouses, locations, grades, settings", can: ["IT Admin"] },
   { area: "User roles", can: ["IT Admin"] },
 ];
 export const can = (role: Role, area: string) => PERMISSIONS.find((p) => p.area === area)?.can.includes(role) ?? false;
+/** A real user can hold several roles: an area is allowed if any of their roles grants it. */
+export const canAny = (roles: Role[], area: string) => roles.some((r) => can(r, area));
+/** Most-capable first, to pick one primary role for display and the comment-thread department. */
+export const ROLE_RANK: Role[] = ["IT Admin", "Operations Admin", "Finance", "Warehouse Manager", "Trading", "Logistics"];
+export const primaryRole = (roles: Role[]): Role | undefined => ROLE_RANK.find((r) => roles.includes(r)) ?? roles[0];
 
 /* ---------- stock takes & imports ---------- */
 

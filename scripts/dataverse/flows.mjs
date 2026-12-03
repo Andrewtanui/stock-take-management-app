@@ -341,6 +341,21 @@ export function flows(cfg) {
       }),
     },
     {
+      name: "IBKY F2b · Sheet submitted → Margaret (chat)",
+      description: "When a counter submits a count sheet, DM Margaret in Teams so she can review it.",
+      data: clientdata("When_a_sheet_is_submitted", rowTrigger("stk_countsheet", 3, { columns: "stk_status", filter: `stk_status eq ${SHEET.submitted}` }), {
+        Get_counter: getRow("systemusers", trig("_createdby_value"), "fullname", null),
+        Get_warehouse: getRow("stk_sites", trig("_stk_site_value"), "stk_name", "Get_counter"),
+        Tell_Margaret: teamsPost(
+          { kind: "chat", email: "margaret.mburu@nkg.coffee" },
+          `<p><b>Count sheet submitted</b> — ${field("Get_counter", "fullname")} submitted <b>${trig("stk_name")}</b> at ${field("Get_warehouse", "stk_name")}.</p>` +
+            `<p>${trig("stk_linecount")} lots · ${trig("stk_bags")} bags · ${trig("stk_variancecount")} differ from XBS</p>` +
+            `<p><a href="${APP_LINK.management}">Review it in the management app</a></p>`,
+          "Get_warehouse",
+        ),
+      }),
+    },
+    {
       name: "IBKY F3a · Sheet sent back → counter",
       description: "When a supervisor sends a count sheet back, tell the counter in Teams with the reason.",
       data: clientdata("When_a_sheet_is_sent_back", rowTrigger("stk_countsheet", 3, { columns: "stk_status", filter: `stk_status eq ${SHEET.sentBack}` }), {

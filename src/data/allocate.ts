@@ -15,7 +15,7 @@
 // 4. Many random attempts; the best wins: nothing unassigned, fewest rotation
 //    repeats, fewest people at two warehouses, then the most even workload.
 
-import { LAYOUT_SITES, hasLayout, layoutOf, parseSection, parseZone, sectionRows, sectionToken, sectionWords, sortSections, zoneFits } from "../shared/sections";
+import { LAYOUT_SITES, hasLayout, parseSection, parseZone, sectionRows, sectionToken, sectionWords, sortSections, zoneFits } from "../shared/sections";
 import type { SiteCode } from "./types";
 
 export interface AllocLine {
@@ -62,6 +62,8 @@ export interface PlanRow {
   name: string;
   areas: Area[];
   bags: number;
+  /** 100% (zero-out) only: the crew this counter is on. Undefined on Monthly/Ad hoc. */
+  role?: "dispatch" | "receive";
 }
 
 export interface Plan {
@@ -75,6 +77,30 @@ export interface Plan {
   multiSite: number;
   warnings: string[];
   rules: AllocRules;
+}
+
+/** 100% stock take: one area with its paired dispatcher and receiver (area-centric). */
+export interface PairedRow {
+  area: Area;
+  bags: number;
+  dispatcherId?: string;
+  dispatcherName?: string;
+  receiverId?: string;
+  receiverName?: string;
+}
+
+export interface PairedPlan {
+  seed: number;
+  areas: Area[];
+  rows: PairedRow[];
+  /** The per-crew plans behind it (load bars, per-crew spread). */
+  dispatch: Plan;
+  receive: Plan;
+  /** Worse of the two crews' workload spread. */
+  spreadPct: number;
+  /** Areas missing a dispatcher or a receiver. */
+  unassigned: PairedRow[];
+  warnings: string[];
 }
 
 /* ---------- seeded random (mulberry32) ---------- */
@@ -99,65 +125,49 @@ export function shuffle<T>(xs: T[], rand: () => number) {
 
 /* ---------- areas ---------- */
 
-/** Bags per bay for each row and each between-rows pair of each Ibero building, from XBS. */
-function iberoBays(lines: AllocLine[]) {
-  const units = new Map<string, { site: SiteCode; row: string; rowTo: string; bays: number[] }>();
-  for (const l of lines) {
-    if (!hasLayout(l.wh) || !l.z || !zoneFits(l.z, l.wh)) continue;
-    const z = parseZone(l.z)!;
-    const k = `${l.wh}:${z.row}/${z.rowTo}`;
-    const u = units.get(k) ?? { site: l.wh, row: z.row, rowTo: z.rowTo, bays: Array(layoutOf(l.wh).bayTo + 1).fill(0) };
-    u.bays[z.bay] += l.bg; // a stack counts in its first bay - the same rule sections use
-    units.set(k, u);
-  }
-  const rows = (u: { site: SiteCode; row: string }) => layoutOf(u.site).rows.indexOf(u.row);
-  return [...units.values()].sort(
-    (a, b) => LAYOUT_SITES.indexOf(a.site) - LAYOUT_SITES.indexOf(b.site) || rows(a) - rows(b) || (a.row === a.rowTo ? -1 : 1),
-  );
-}
-
-/** Splits a building's bays (1–14, or 15–24 at Mill Export) into `parts` contiguous ranges with roughly equal bags. */
-function splitBays(bays: number[], parts: number, site: SiteCode) {
-  const { bayFrom, bayTo } = layoutOf(site);
-  const total = bays.reduce((a, b) => a + b, 0);
-  const out: { from: number; to: number; bags: number }[] = [];
-  let from = bayFrom;
-  let acc = 0;
-  for (let b = bayFrom; b <= bayTo; b++) {
-    acc += bays[b];
-    const left = parts - out.length;
-    if (left > 1 && acc >= total / parts && b < bayTo) {
-      out.push({ from, to: b, bags: acc });
-      from = b + 1;
-      acc = 0;
-    }
-  }
-  out.push({ from, to: bayTo, bags: acc });
-  return out.filter((r) => r.bags > 0);
-}
-
-/** "Ibero row D, bays 1–7", "Mill Export between rows C and D", "AGL". */
+/** "Ibero bay 1" (bay column), "AGL" (whole third-party site). */
 const words = (site: SiteCode, section: string, siteName: (c: SiteCode) => string) => {
   if (!hasLayout(site)) return siteName(site);
+  if (section.startsWith("#")) return `${siteName(site)} bay ${section.slice(1)}`;
   const w = sectionWords(section, site);
   return `${siteName(site)} ${w[0].toLowerCase()}${w.slice(1)}`;
 };
 
-/** The areas to hand out, split so none is much bigger than a fair share. */
-export function buildAreas(lines: AllocLine[], counters: number, thirdParty: Set<SiteCode>, siteName: (c: SiteCode) => string): Area[] {
+/**
+ * The areas to hand out. Ibero is allocated by **bay columns** (ISS-53): one area per bay number,
+ * spanning every row of a building — the stacks at A1, B1, … G1 are one area, "bay 1". This balances
+ * the uneven rows (a counter's column cuts through all of them) and labels the work by number. Bays
+ * that hold no coffee are skipped: the `pathBays` set (e.g. the walkways at bays 2 and 13 of the
+ * Export Warehouse) and, as a backstop, any empty bay. Third-party sites are counted whole (split
+ * into a team when one site is bigger than a fair share). `counters` only sizes third-party teams.
+ */
+export function buildAreas(
+  lines: AllocLine[],
+  counters: number,
+  thirdParty: Set<SiteCode>,
+  siteName: (c: SiteCode) => string,
+  pathBays?: Partial<Record<SiteCode, Set<number>>>,
+): Area[] {
+  const areas: Area[] = [];
+  // Ibero: bags per bay column (bay number) per building. A stack counts in its first bay; a
+  // between-rows stack (A/B-01) folds into that bay's column like any other.
+  const bayBags = new Map<string, number>();
+  for (const l of lines) {
+    if (!hasLayout(l.wh) || !l.z || !zoneFits(l.z, l.wh)) continue;
+    const k = `${l.wh}#${parseZone(l.z)!.bay}`;
+    bayBags.set(k, (bayBags.get(k) ?? 0) + l.bg);
+  }
+  const cols = [...bayBags.entries()]
+    .map(([k, bags]) => { const [site, bay] = k.split("#"); return { site: site as SiteCode, bay: +bay, bags }; })
+    .sort((a, b) => LAYOUT_SITES.indexOf(a.site) - LAYOUT_SITES.indexOf(b.site) || a.bay - b.bay);
+  for (const { site, bay, bags } of cols) {
+    if (!bags || pathBays?.[site]?.has(bay)) continue;
+    const section = `#${bay}`;
+    areas.push({ key: `${site}:${section}`, site, section, bags, label: `${siteName(site)} bay ${bay}` });
+  }
+  // Third-party sites: counted whole; a big one becomes a team of several counters at one site.
   const total = lines.reduce((a, l) => a + l.bg, 0);
   const fair = counters > 0 ? total / counters : total;
-  const areas: Area[] = [];
-  for (const u of iberoBays(lines)) {
-    const bags = u.bays.reduce((a, b) => a + b, 0);
-    if (!bags) continue;
-    const { bayFrom, bayTo } = layoutOf(u.site);
-    const parts = Math.max(1, Math.min(bayTo - bayFrom + 1, Math.ceil(bags / (fair * 1.15))));
-    for (const r of splitBays(u.bays, parts, u.site)) {
-      const section = parts === 1 ? sectionToken(u.row, u.rowTo, undefined, undefined, u.site) : sectionToken(u.row, u.rowTo, r.from, r.to, u.site);
-      areas.push({ key: `${u.site}:${section}`, site: u.site, section, bags: r.bags, label: words(u.site, section, siteName) });
-    }
-  }
   const bySite = new Map<SiteCode, number>();
   for (const l of lines) if (thirdParty.has(l.wh)) bySite.set(l.wh, (bySite.get(l.wh) ?? 0) + l.bg);
   for (const [site, bags] of bySite) {
@@ -172,7 +182,9 @@ export function buildAreas(lines: AllocLine[], counters: number, thirdParty: Set
 
 /* ---------- allocation ---------- */
 
-const baseKey = (a: Area) => a.key.replace(/#\d+$/, "");
+// Strip only a third-party team suffix (AGL#2 → AGL). Ibero bay-column keys ("IBR:#1") keep their
+// number — each bay column is a distinct area, so a counter may hold several of them.
+const baseKey = (a: Area) => (a.key.includes(":") ? a.key : a.key.replace(/#\d+$/, ""));
 /** Where a counter works for the one-warehouse rule: Ibero's two buildings share a compound, so they count as one place. */
 const place = (site: SiteCode) => (hasLayout(site) ? "IBERO" : site);
 
@@ -240,12 +252,14 @@ export function allocate(input: {
   /** Areas to hand out instead of building them from the lines (rebalance). */
   areas?: Area[];
   fixed?: { counterId: string; area: Area }[];
+  /** Bay numbers per building that hold no coffee (walkways) — never allocated. */
+  pathBays?: Partial<Record<SiteCode, Set<number>>>;
 }): Plan {
   const seed = input.seed ?? Math.floor(Math.random() * 2 ** 31);
   const rules = input.rules;
   const warnings: string[] = [];
   if (!input.counters.length) return { seed, rows: [], unassigned: [], spreadPct: 0, rotationRepeats: 0, multiSite: 0, warnings: ["No counters present."], rules };
-  const areas = input.areas ?? buildAreas(input.lines, input.counters.length, input.thirdParty, input.siteName);
+  const areas = input.areas ?? buildAreas(input.lines, input.counters.length, input.thirdParty, input.siteName, input.pathBays);
   const fixed = new Map<string, Area[]>();
   for (const f of input.fixed ?? []) fixed.set(f.counterId, [...(fixed.get(f.counterId) ?? []), f.area]);
 
@@ -269,6 +283,63 @@ export function allocate(input: {
     .map((c) => ({ counterId: c.id, name: c.name, areas: b.given.get(c.id)!, bags: Math.round(b.load.get(c.id)!) }))
     .sort((x, y) => x.name.localeCompare(y.name));
   return { seed: b.seed, rows, unassigned: b.unassigned, spreadPct: Math.round(b.spreadPct * 10) / 10, rotationRepeats: b.repeats, multiSite: b.multiSite, warnings, rules };
+}
+
+/**
+ * 100% (zero-out) stock take: every area is counted twice, by a **dispatcher** (counts bags out) and a
+ * paired **receiver** (counts bags in), who are blind to each other. Two fixed crews: the dispatch crew
+ * and the receive crew (disjoint, so dispatcher ≠ receiver is guaranteed). The same areas are shared out
+ * within each crew by the normal rules (no home rows, rotation, third-party clearance, one warehouse),
+ * then zipped per area. Deterministic from the seed.
+ */
+export function allocatePaired(input: {
+  lines: AllocLine[];
+  dispatchers: AllocCounter[];
+  receivers: AllocCounter[];
+  rules: AllocRules;
+  thirdParty: Set<SiteCode>;
+  siteName: (c: SiteCode) => string;
+  seed?: number;
+  attempts?: number;
+  pathBays?: Partial<Record<SiteCode, Set<number>>>;
+}): PairedPlan {
+  const seed = input.seed ?? Math.floor(Math.random() * 2 ** 31);
+  const empty: Plan = { seed, rows: [], unassigned: [], spreadPct: 0, rotationRepeats: 0, multiSite: 0, warnings: [], rules: input.rules };
+  if (!input.dispatchers.length || !input.receivers.length) {
+    const warnings = [!input.dispatchers.length ? "No dispatch crew: mark at least one present counter as Dispatch." : "", !input.receivers.length ? "No receive crew: mark at least one present counter as Receive." : ""].filter(Boolean);
+    return { seed, areas: [], rows: [], dispatch: empty, receive: empty, spreadPct: 0, unassigned: [], warnings };
+  }
+
+  // Build the areas once from the biggest crew, so both crews stay busy, then hand the SAME areas to each.
+  const crewMax = Math.max(input.dispatchers.length, input.receivers.length);
+  const areas = buildAreas(input.lines, crewMax, input.thirdParty, input.siteName, input.pathBays);
+  const run = (counters: AllocCounter[], s: number) =>
+    allocate({ lines: input.lines, counters, rules: input.rules, thirdParty: input.thirdParty, siteName: input.siteName, areas, seed: s, attempts: input.attempts });
+  const dispatch = run(input.dispatchers, seed);
+  const receive = run(input.receivers, seed + 1);
+
+  const owner = (plan: Plan) => {
+    const m = new Map<string, { id: string; name: string }>();
+    for (const r of plan.rows) for (const a of r.areas) m.set(a.key, { id: r.counterId, name: r.name });
+    return m;
+  };
+  const dispOf = owner(dispatch);
+  const recvOf = owner(receive);
+  const rows: PairedRow[] = areas
+    .map((area) => {
+      const d = dispOf.get(area.key);
+      const r = recvOf.get(area.key);
+      return { area, bags: Math.round(area.bags), dispatcherId: d?.id, dispatcherName: d?.name, receiverId: r?.id, receiverName: r?.name };
+    })
+    .sort((a, b) => b.bags - a.bags);
+
+  const unassigned = rows.filter((r) => !r.dispatcherId || !r.receiverId);
+  const warnings = [...dispatch.warnings.map((w) => `Dispatch: ${w}`), ...receive.warnings.map((w) => `Receive: ${w}`)];
+  if (unassigned.length) warnings.unshift(`${unassigned.length} area(s) are missing a dispatcher or receiver (crews too small or blocked by a rule).`);
+  if (input.dispatchers.length === 1) warnings.push("Only one dispatcher: they take every area.");
+  if (input.receivers.length === 1) warnings.push("Only one receiver: they take every area.");
+
+  return { seed, areas, rows, dispatch, receive, spreadPct: Math.max(dispatch.spreadPct, receive.spreadPct), unassigned, warnings };
 }
 
 /**

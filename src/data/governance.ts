@@ -37,6 +37,10 @@ export function governanceKpis(o: {
   exceptions: Exception[];
   stockTake: string;
   gov: GovernanceData;
+  /** Stock takes planned this year and how many are Completed, for the frequency-adherence KPI. */
+  takes?: { planned: number; done: number };
+  /** Whether a reconciliation is loaded (Comtras / recon items), for audit readiness. */
+  reconLoaded?: boolean;
   asOf?: Date;
 }): Kpi[] | undefined {
   const g = o.gov;
@@ -50,6 +54,8 @@ export function governanceKpis(o: {
   const countStart = new Date(`${g.countDate}T00:00:00Z`).getTime();
   // This stock take's exceptions; older rows without a link count when raised on or after the count date.
   const exceptions = o.exceptions.filter((e) => (e.stockTake ? e.stockTake === o.stockTake : !!e.raisedOn && new Date(e.raisedOn).getTime() >= countStart));
+  // Gross (absolute) per-lot variance in 60 kg bags — Finance's count-accuracy basis (governance tracker #3).
+  const grossVarianceBags = o.variances.reduce((a, v) => a + (v.expectedKg != null && v.countedKg != null ? Math.abs(v.expectedKg - v.countedKg) / 60 : Math.abs(v.expected - v.counted)), 0);
   return computeKpis({
     countDate: g.countDate,
     countClosedAt: g.countClosedOn,
@@ -69,6 +75,15 @@ export function governanceKpis(o: {
     })),
     exceptions: exceptions.map((e) => ({ raisedOn: e.raisedOn ?? g.countDate!, closedOn: e.closedOn, open: e.status !== "Closed" })),
     unexplainedBags: bridge?.position.physical,
+    // Governance-tracker KPIs the system can calculate (net-new rows in the same scorecard).
+    warehousesScheduled: sites.length,
+    warehousesCounted: sites.filter((s) => s.status === "Counted").length,
+    grossVarianceBags,
+    takesPlanned: o.takes?.planned ?? 0,
+    takesDone: o.takes?.done ?? 0,
+    auditSignedSheets: compared > 0,
+    auditRecon: !!o.reconLoaded || !!g.countClosedOn,
+    auditApproval: !!g.financeSignedOn,
     targets: g.targets,
     asOf: o.asOf ?? new Date(),
   });

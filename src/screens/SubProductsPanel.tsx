@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { UserRound } from "lucide-react";
 import { useStore } from "../data/store";
+import { allLines } from "../data/repository";
 import { compareSubProducts } from "../data/subproducts";
 import { Code, Diff, n } from "../ui/kit";
 
@@ -15,7 +16,7 @@ const note = (l: { bookKg: number; countedKg: number }) =>
 export default function SubProductsPanel() {
   const store = useStore();
   const cutOff = store.kpiCountDate;
-  const sp = compareSubProducts(store.subProducts?.rows ?? [], store.counts, cutOff);
+  const sp = compareSubProducts(store.subProducts?.rows ?? [], store.counts, cutOff, allLines());
   const [open, setOpen] = useState(false);
   const [raised, setRaised] = useState<Record<string, boolean>>({});
   const off = sp.lots.filter((l) => Math.abs(l.bookKg - l.countedKg) >= 1);
@@ -23,7 +24,7 @@ export default function SubProductsPanel() {
   if (!sp.hasBook && !sp.countLines)
     return (
       <section className="panel">
-        <h2 className="h3">Sub-products (off system)</h2>
+        <h2 className="h3">Subproducts</h2>
         <p className="muted small">
           Ex-office sweepings, clean sweepings and franchise: Ibero stock that isn't in XBS. Load the warehouse's sub-products report and franchise inventory on the
           XBS import page; counters record them under "Sweepings & other".
@@ -34,9 +35,14 @@ export default function SubProductsPanel() {
   return (
     <section className="panel">
       <div className="row-between">
-        <h2 className="h3">Sub-products (off system)</h2>
+        <h2 className="h3">Subproducts</h2>
         <span className="muted small">60 kg bags · registers to {cutOff ?? "the count"}</span>
       </div>
+      {sp.onSystem.book > 0 && (
+        <p className="muted small">
+          <strong>{sp.onSystem.lots.length} franchise lot(s) ({r2(sp.onSystem.book)} bags)</strong> excluded — their outturns are already in XBS current stock, so they reconcile as normal stock, not as off-system subproducts.
+        </p>
+      )}
       <p className="muted small">
         Stock at Ibero that is in neither XBS nor the counted lots, so it is a line on the BRIC bridge (Finance's "Subproducts"). The registers give the figure; the
         count checks it.

@@ -54,13 +54,15 @@ import { Stk_xbsimportsService } from "../../generated/services/Stk_xbsimportsSe
 import { Stk_variancesService } from "../../generated/services/Stk_variancesService";
 import { Stk_xbslinesService } from "../../generated/services/Stk_xbslinesService";
 import { SystemusersService } from "../../generated/services/SystemusersService";
+import { RolesService } from "../../generated/services/RolesService";
+import { SystemuserrolescollectionService } from "../../generated/services/SystemuserrolescollectionService";
 import { Stk_countsheetsstk_status } from "../../generated/models/Stk_countsheetsModel";
 import { Stk_directpurchasesstk_suppliertype } from "../../generated/models/Stk_directpurchasesModel";
 import { Stk_issuesstk_category, Stk_issuesstk_linkedcause, Stk_issuesstk_status } from "../../generated/models/Stk_issuesModel";
 import { Stk_stocktakesstk_status, Stk_stocktakesstk_type } from "../../generated/models/Stk_stocktakesModel";
 import { Stk_xbsimportsstk_status } from "../../generated/models/Stk_xbsimportsModel";
 import { Stk_stacksstk_status } from "../../generated/models/Stk_stacksModel";
-import { Stk_countlinesstk_category, Stk_countlinesstk_reason } from "../../generated/models/Stk_countlinesModel";
+import { Stk_countlinesstk_category, Stk_countlinesstk_reason, Stk_countlinesstk_role } from "../../generated/models/Stk_countlinesModel";
 import { Stk_xbslinesstk_stocktype } from "../../generated/models/Stk_xbslinesModel";
 import { Stk_basketmapsstk_primarybasket } from "../../generated/models/Stk_basketmapsModel";
 import { Stk_signoffsstk_action, Stk_signoffsstk_gate } from "../../generated/models/Stk_signoffsModel";
@@ -102,6 +104,7 @@ import type {
   StockTake,
   StockTakeStatus,
   StockTakeType,
+  Role,
   UserRow,
   Variance,
   XbsImport,
@@ -117,6 +120,7 @@ import {
   addEvidence,
   autoDecide,
   closeCountIfDone,
+  countingComplete,
   departmentHeads,
   isDuplicateKey,
   level1Runner,
@@ -134,7 +138,7 @@ import {
   type RecountRow,
   type StackRow,
 } from "../level1";
-import { GATES, SITES, chainFor, openGates, type Gate } from "../repository";
+import { GATES, ROLES, SITES, chainFor, openGates, type Gate } from "../repository";
 import { kpiTargets, type GovernanceData, type KpiRecord } from "../governance";
 import type { Kpi } from "../kpi";
 import { Stk_enginerunsService } from "../../generated/services/Stk_enginerunsService";
@@ -145,7 +149,7 @@ import { Stk_shipmentsService } from "../../generated/services/Stk_shipmentsServ
 import { Stk_xbsstuffingsService } from "../../generated/services/Stk_xbsstuffingsService";
 import { Stk_transferlinesService } from "../../generated/services/Stk_transferlinesService";
 import { Stk_weighticketsService } from "../../generated/services/Stk_weighticketsService";
-import type { TransferUpload } from "../transfers-parse";
+import type { TransferLine, TransferUpload } from "../transfers-parse";
 import { planRecountAnswers, type RecountPlan, type RecountSheetRow } from "../recount-import";
 import type { ShipmentLine, ShipmentUpload } from "../shipments-parse";
 import type { XbsStuffing, XbsStuffingUpload } from "../xbs-shipped-parse";
@@ -325,6 +329,43 @@ async function signedInUser(): Promise<{ id: string; fullName?: string }> {
   );
 }
 
+/** Dataverse security role → the app role it grants. */
+const ROLE_OF_SECURITY: Record<string, Role> = {
+  "STK Operations Admin": "Operations Admin",
+  "STK Warehouse Manager": "Warehouse Manager",
+  "STK Trading": "Trading",
+  "STK Finance": "Finance",
+  "STK Logistics": "Logistics",
+  "STK IT Admin": "IT Admin",
+};
+/** System Administrators bypass Dataverse security entirely, so the app treats them as every role. */
+const SUPERUSER_ROLES = ["System Administrator"];
+
+/**
+ * The app roles the signed-in user holds, from their Dataverse security roles (read directly, so
+ * roles assigned via teams aren't included — STK roles are assigned to users directly). Empty when
+ * they have no STK management role: they can view everything but act on nothing.
+ */
+async function appRolesOf(userId: string): Promise<Role[]> {
+  try {
+    const links = await all((o) => SystemuserrolescollectionService.getAll(o), { select: ["roleid"], filter: `systemuserid eq ${userId}` }, "read your security roles");
+    const roleIds = [...new Set(links.map((l) => l.roleid).filter(Boolean) as string[])];
+    if (!roleIds.length) return [];
+    const rows = await all((o) => RolesService.getAll(o), { select: ["name", "roleid"], filter: orFilter("roleid", roleIds) }, "read role names");
+    if (rows.some((r) => SUPERUSER_ROLES.includes(r.name))) return [...ROLES];
+    const roles: Role[] = [];
+    for (const r of rows) {
+      const mapped = ROLE_OF_SECURITY[r.name];
+      if (mapped && !roles.includes(mapped)) roles.push(mapped);
+    }
+    return roles;
+  } catch {
+    // Reading role / systemuserroles needs the read privilege (granted to every STK role). If it's
+    // missing we don't brick the app — the user gets view-only until their role is fixed.
+    return [];
+  }
+}
+
 /* ---------- load ---------- */
 
 /** Stands in for the stock take id in set-up mode: matches no rows. */
@@ -337,7 +378,9 @@ function viewStockTake(name?: string) {
 }
 
 async function load(): Promise<MgmtData> {
-  ids.me = (await signedInUser()).id;
+  const signedIn = await signedInUser();
+  ids.me = signedIn.id;
+  const myRoles = await appRolesOf(signedIn.id);
 
   const [stockTakeRows, siteRows, packRows, settingRows, importRows] = await Promise.all([
     all((o) => Stk_stocktakesService.getAll(o), { select: ["stk_stocktakeid", "stk_name", "stk_type", "stk_status", "stk_countdate", "_stk_import_value", "_createdby_value", "_stk_preparedby_value", "stk_countclosedon", "stk_l1summary", "stk_scope"] as never, orderBy: ["stk_countdate desc"] }, "read stock takes"),
@@ -431,6 +474,43 @@ async function load(): Promise<MgmtData> {
       return [];
     })) as unknown as { stk_source?: string; stk_reportedat?: string }[]).map((r) => ({ kind, file: r.stk_source ?? "", reportedAt: r.stk_reportedat }));
   const transferRows = [...(await reportOf("transfers")), ...(await reportOf("tickets"))];
+  // The stock-transfer LINES (from/to warehouse, issued/received kg) for the weekly position's ± transfers leg.
+  const transferLineRows = (await all(
+    (o) => Stk_transferlinesService.getAll(o),
+    {
+      select: [
+        "stk_rownumber", "stk_instruction", "stk_type", "stk_instructedon", "stk_outturn", "stk_batch", "stk_grade",
+        "stk_fromzone", "stk_tozone", "stk_instructedkg", "stk_issuedkg", "stk_issuedon", "stk_receivedkg",
+        "stk_receivedon", "stk_gainkg", "stk_missingkg", "stk_balancekg", "stk_status", "stk_ticket",
+      ] as never,
+      filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}`,
+    },
+    "read the transfer lines",
+  ).catch((e: unknown) => {
+    console.warn("Transfer lines not read:", e);
+    return [];
+  })) as unknown as Record<string, string | number | undefined>[];
+  const transferLineOf = (r: Record<string, string | number | undefined>): TransferLine => ({
+    row: (r.stk_rownumber as number) ?? 0,
+    instruction: (r.stk_instruction as string) ?? "",
+    type: (r.stk_type as string) ?? "",
+    instructedOn: r.stk_instructedon as string | undefined,
+    outturn: (r.stk_outturn as string) ?? "",
+    batch: (r.stk_batch as string) ?? "",
+    grade: (r.stk_grade as string) ?? "",
+    fromZone: (r.stk_fromzone as string) ?? "",
+    toZone: (r.stk_tozone as string) ?? "",
+    instructedKg: (r.stk_instructedkg as number) ?? 0,
+    issuedKg: (r.stk_issuedkg as number) ?? 0,
+    issuedOn: r.stk_issuedon as string | undefined,
+    receivedKg: (r.stk_receivedkg as number) ?? 0,
+    receivedOn: r.stk_receivedon as string | undefined,
+    gainKg: (r.stk_gainkg as number) ?? 0,
+    missingKg: (r.stk_missingkg as number) ?? 0,
+    balanceKg: (r.stk_balancekg as number) ?? 0,
+    status: (r.stk_status as string) ?? "",
+    ticket: r.stk_ticket as string | undefined,
+  });
   const stuffingRows = (await all(
     (o) => Stk_xbsstuffingsService.getAll(o),
     { select: STUFFING_SELECT as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}` },
@@ -473,7 +553,7 @@ async function load(): Promise<MgmtData> {
   })) as unknown as CommentRow[];
   const [sheetRows, assignmentRows, stackRows, recountRows] = await Promise.all([
     all((o) => Stk_countsheetsService.getAll(o), { select: ["stk_countsheetid", "stk_name", "stk_status", "stk_submittedon", "stk_countercomment", "stk_decisioncomment", "stk_linecount", "stk_variancecount", "stk_bags", "_stk_site_value", "_stk_assignment_value", "_stk_stocktake_value", "_createdby_value"] }, "read count sheets"),
-    all((o) => Stk_assignmentsService.getAll(o), { select: ["stk_assignmentid", "stk_rows", "stk_sections", "_stk_site_value", "_stk_counter_value", "_stk_stocktake_value"] as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid} and statecode eq 0` }, "read assignments"),
+    all((o) => Stk_assignmentsService.getAll(o), { select: ["stk_assignmentid", "stk_rows", "stk_sections", "stk_role", "_stk_site_value", "_stk_counter_value", "_stk_stocktake_value"] as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid} and statecode eq 0` }, "read assignments"),
     all(
       (o) => Stk_stacksService.getAll(o),
       {
@@ -494,7 +574,7 @@ async function load(): Promise<MgmtData> {
             select: [
               "stk_countlineid", "stk_outturn", "stk_batch", "stk_grade", "_stk_stack_value", "_stk_site_value", "stk_bags", "stk_pocketbags", "stk_units", "stk_kg",
               "stk_reason", "stk_isfound", "stk_isother", "stk_countedon", "_createdby_value", "_stk_countsheet_value",
-              "stk_pocketkg", "stk_category", "_stk_recount_value",
+              "stk_pocketkg", "stk_category", "stk_role", "_stk_recount_value",
             ] as never,
             filter: orFilter("_stk_countsheet_value", sheetIds),
           },
@@ -554,15 +634,20 @@ async function load(): Promise<MgmtData> {
   const runner = viewing
     ? { runs: l1.runs, hubRuns: false, lastRun: undefined }
     : await level1Runner(hubDb, l1.runs).catch(() => ({ runs: l1.runs, hubRuns: true, lastRun: undefined }));
-  const drafts = draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
+  // 100% (zero-out): the monthly stack-by-stack variance engine doesn't apply — coffee moved on
+  // purpose, so comparing a lot to XBS at the stack it was counted on would flag every receive line.
+  // The 100% reconciliation (receiver vs XBS by outturn) and the location-change list are reports.
+  const is100 = ids.stockTakeType === "100% stock take";
+  const drafts = is100 ? [] : draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
   if (runner.hubRuns) await syncVariances(hubDb, ctx, drafts, stackRows as unknown as StackRow[], countRows as unknown as LineRow[], siteIdOf, thirdParty);
 
   const allocation = await readAllocation(hubDb, active.stk_stocktakeid, settingRows, peopleRows, new Map([...ids.site.entries()].map(([c, id]) => [id, c])));
   allocation.openRecounts = openRecountsOf(recountRows as unknown as RecountRow[]);
 
   // A failure here (say, a role without rights to decide variances) must not stop the Hub loading.
+  const countComplete = countingComplete({ lines, stackRows: stackRows as unknown as StackRow[], emptySites, thirdParty, countLines: countRows.length });
   if (runner.hubRuns)
-    await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation).catch((e: unknown) =>
+    await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete).catch((e: unknown) =>
       console.warn("Automatic variance decisions skipped:", e),
     );
   // Evidence on weight-loss exceptions from the XBS transfer and ticket reports, when loaded.
@@ -688,9 +773,14 @@ async function load(): Promise<MgmtData> {
 
   /* count sheets */
   const assignment = new Map(assignmentRows.map((r) => [r.stk_assignmentid, r]));
-  const areaOf = (a?: { stk_rows?: string; _stk_site_value?: string }) => {
+  const areaOf = (a?: { stk_rows?: string; stk_sections?: string; _stk_site_value?: string }) => {
     const rows = (a?.stk_rows ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-    return rows.length ? `Rows ${rows.join("–")}` : "Whole site";
+    if (rows.length) return `Rows ${rows.join("–")}`;
+    // ISS-53 bay-column assignment: no home rows, but sections like "#1,#3" → "Bays 1 and 3".
+    const site = siteCode.get(a?._stk_site_value ?? "") ?? "IBR";
+    const sections = sectionList(a?.stk_sections, site);
+    if (sections.length) return sectionsWords(sections, site).replace(/^./, (c) => c.toUpperCase());
+    return "Whole site";
   };
   // Variances still waiting for a decision, by the sheet whose stacks or lines they are on.
   // (The phone can't count them - counting is blind - so the sheet's stored total isn't used.)
@@ -707,7 +797,9 @@ async function load(): Promise<MgmtData> {
     ).length;
     return {
       id: r.stk_name,
-      counter: nm(r._createdby_value),
+      // The counter allocated on the sheet's assignment, not whoever created the row (a sheet re-made
+      // by a tool keeps its real counter); falls back to the creator when there's no assignment.
+      counter: nm((assignment.get(r._stk_assignment_value!) as { _stk_counter_value?: string } | undefined)?._stk_counter_value ?? r._createdby_value),
       site: siteCode.get(r._stk_site_value!) ?? "IBR",
       area: areaOf(assignment.get(r._stk_assignment_value!)),
       status: SHEET_STATUS[label(Stk_countsheetsstk_status, r.stk_status) ?? "In progress"] ?? "In progress",
@@ -716,6 +808,8 @@ async function load(): Promise<MgmtData> {
       bags: r.stk_bags ?? mine.reduce((a, c) => a + (c.stk_bags ?? 0), 0),
       submittedAt: r.stk_submittedon ? stamp(r.stk_submittedon) : undefined,
       comment: r.stk_decisioncomment ?? r.stk_countercomment ?? undefined,
+      // 100% (zero-out): the sheet's crew, from its assignment (Dispatch 614500000 / Receive 614500001).
+      role: ((ar) => (ar === 614500000 ? "dispatch" : ar === 614500001 ? "receive" : undefined))(assignment.get(r._stk_assignment_value!)?.stk_role),
     };
   });
 
@@ -958,7 +1052,7 @@ async function load(): Promise<MgmtData> {
       .map((r) => [`${r._stk_stack_value}|${r.stk_batch ?? ""}`, r.stk_name]),
   );
   const counts: CountRow[] = countRows.map((c) => {
-    const x = c as typeof c & { stk_pocketkg?: number; stk_category?: number; _stk_recount_value?: string };
+    const x = c as typeof c & { stk_pocketkg?: number; stk_category?: number; stk_role?: number; _stk_recount_value?: string };
     ids.line.set(c.stk_countlineid, { stackId: c._stk_stack_value, outturn: c.stk_outturn ?? "", batch: c.stk_batch ?? "", counterId: c._createdby_value });
     return {
       id: c.stk_countlineid,
@@ -979,6 +1073,7 @@ async function load(): Promise<MgmtData> {
       other: !!c.stk_isother,
       category: label(Stk_countlinesstk_category, x.stk_category),
       reason: label(Stk_countlinesstk_reason, c.stk_reason),
+      role: label(Stk_countlinesstk_role, x.stk_role)?.toLowerCase() as "dispatch" | "receive" | undefined,
       recount: !!x._stk_recount_value,
       sheet: sheetName.get(c._stk_countsheet_value ?? ""),
       photo: photoOf.get(c.stk_countlineid),
@@ -1016,8 +1111,54 @@ async function load(): Promise<MgmtData> {
 
   if (governance && countClose?.closedAt) governance.countClosedOn = countClose.closedAt;
 
+  // ---- Opening baseline for the Weekly position: the last CONFIRMED physical (prior Completed take). ----
+  const priorRow = stockTakeRows
+    .filter((r) => label(Stk_stocktakesstk_status, r.stk_status) === "Completed" && r.stk_countdate && r.stk_stocktakeid !== active.stk_stocktakeid && (!active.stk_countdate || r.stk_countdate < active.stk_countdate))
+    .sort((x, y) => (y.stk_countdate ?? "").localeCompare(x.stk_countdate ?? ""))[0];
+  let opening: { site: SiteCode; outturn: string; kg: number }[] | undefined;
+  let openingFrom: string | undefined;
+  let openingDate: string | undefined;
+  if (priorRow) {
+    openingFrom = priorRow.stk_name;
+    openingDate = priorRow.stk_countdate ?? undefined;
+    const pSheets = (await all(
+      (o) => Stk_countsheetsService.getAll(o),
+      { select: ["stk_countsheetid"] as never, filter: `_stk_stocktake_value eq ${priorRow.stk_stocktakeid}` },
+      "read prior count sheets",
+    ).catch(() => [])) as unknown as { stk_countsheetid: string }[];
+    const pSheetIds = pSheets.map((s) => s.stk_countsheetid);
+    type PLine = { _stk_site_value?: string; stk_outturn?: string; stk_kg?: number; stk_batch?: string; _stk_stack_value?: string; stk_countedon?: string };
+    const pLines: PLine[] = pSheetIds.length
+      ? ((await all(
+          (o) => Stk_countlinesService.getAll(o),
+          { select: ["_stk_site_value", "stk_outturn", "stk_kg", "stk_batch", "_stk_stack_value", "stk_countedon"] as never, filter: orFilter("_stk_countsheet_value", pSheetIds) },
+          "read prior count lines",
+        ).catch(() => [])) as unknown as PLine[])
+      : [];
+    // Recount wins: for each (stack, batch) keep the latest counted line, then sum kg by (warehouse, outturn).
+    const latest = new Map<string, PLine>();
+    for (const l of pLines) {
+      const k = `${l._stk_stack_value}|${l.stk_batch ?? ""}`;
+      const prev = latest.get(k);
+      if (!prev || (l.stk_countedon ?? "") > (prev.stk_countedon ?? "")) latest.set(k, l);
+    }
+    const agg = new Map<string, { site: SiteCode; outturn: string; kg: number }>();
+    for (const l of latest.values()) {
+      const site = l._stk_site_value ? siteCode.get(l._stk_site_value) : undefined;
+      if (!site) continue;
+      const key = `${site}|${l.stk_outturn ?? ""}`;
+      const r = agg.get(key) ?? { site, outturn: l.stk_outturn ?? "", kg: 0 };
+      r.kg += Number(l.stk_kg ?? 0);
+      agg.set(key, r);
+    }
+    opening = [...agg.values()];
+  }
+
   return {
     counts,
+    opening,
+    openingFrom,
+    openingDate,
     stacks,
     countClose,
     assistant: (settingRows.find((x) => x.stk_name === "AssistantEnabled")?.stk_value ?? "").trim().toLowerCase() === "true",
@@ -1032,6 +1173,7 @@ async function load(): Promise<MgmtData> {
           rows: transferRows.filter((x) => x.kind === r.kind && x.reportedAt === r.reportedAt && x.file === r.file).length,
         }))
       : undefined,
+    transferLines: transferLineRows.length ? transferLineRows.map(transferLineOf) : undefined,
     xbsStuffing: stuffingRows.length ? { files: [...new Set(stuffingRows.map((r) => r.stk_source ?? "XBS shipped report"))], rows: stuffingRows.map(stuffingOf) } : undefined,
     afloatAgeingDays: ageingDays(settingRows.find((x) => x.stk_name === "AfloatAgeingDays")?.stk_value),
     thirdPartyAgeingDays: ageingDays(settingRows.find((x) => x.stk_name === "ThirdPartyAgeingDays")?.stk_value),
@@ -1043,6 +1185,7 @@ async function load(): Promise<MgmtData> {
     level1: runner,
     allocation,
     governance,
+    me: { name: signedIn.fullName ?? "You", roles: myRoles },
     reference: {
       today,
       lines,
@@ -1272,6 +1415,8 @@ async function publishAllocation(input: { plan: Plan; present: string[]; changes
         stk_sections: sections || null,
         stk_rows: rows.join(",").slice(0, 20) || null,
         stk_plannedbags: bags,
+        // 100% (zero-out) only: which crew. Null clears it on Monthly/Ad hoc re-publishes.
+        stk_role: row.role === "dispatch" ? 614500000 : row.role === "receive" ? 614500001 : null,
         "stk_allocationrun@odata.bind": bind("stk_allocationruns", run.stk_allocationrunid),
       };
       const had = existing.find((x) => x._stk_counter_value === row.counterId && x._stk_site_value === ids.site.get(site));

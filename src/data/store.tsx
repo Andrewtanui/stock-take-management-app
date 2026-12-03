@@ -18,7 +18,7 @@ import type { DirectUpload } from "./direct-parse";
 import type { ComtrasPosition, ContractJournal, DirectLots, ShipmentTracker, SubProductSet, XbsStuffingSet } from "./source/types";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { governanceKpis, type GovernanceData } from "./governance";
-import { GATES, SITES, addImport, chainFor, openGates, type Gate, basketMap, setComtrasPosition, setReference } from "./repository";
+import { GATES, SITES, addImport, canAny, chainFor, openGates, primaryRole, type Gate, basketMap, setComtrasPosition, setReference } from "./repository";
 import { getSource, type AllocationData, type DataSource, type MgmtData, type Signature, type XbsUploadToSave } from "./source";
 import type { Signer } from "./source/types";
 import { pickRecounter, type AllocCounter, type Plan } from "./allocate";
@@ -77,8 +77,14 @@ function stamp() {
 }
 
 function useStoreState(source: DataSource, data: MgmtData, reload: () => void = () => {}) {
-  const [person, setPersonState] = useState<Person>(PEOPLE[0]);
-  const role = person.role;
+  // The signed-in user and their roles (from Dataverse security roles). No switcher: a user acts
+  // only within the roles they hold; with none, they can view every screen but change nothing.
+  // Mock has no sign-in, so it falls back to a demo identity (the first PEOPLE entry).
+  const identity = data.me ?? { name: PEOPLE[0].name, roles: [PEOPLE[0].role] as Role[] };
+  const roles = identity.roles;
+  const me = identity.name;
+  /** One primary role, for display and the comment-thread department; undefined when the user has none. */
+  const role = primaryRole(roles);
   const [toast, setToast] = useState<string | null>(null);
   const [stockTakes, setStockTakes] = useState<StockTake[]>(data.stockTakes);
   const [sheets, setSheets] = useState(data.sheets);
@@ -103,7 +109,7 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
   const [reconItems, setReconItems] = useState<ReconItem[]>(data.reconItems ?? []);
   const [comments, setComments] = useState<ThreadComment[]>(data.comments ?? []);
   const [allocation, setAllocation] = useState<AllocationData>(
-    data.allocation ?? { profiles: [], runs: [], lastAreas: {}, rules: { homeArea: true, rotation: true, thirdPartyClearance: true }, people: [] },
+    data.allocation ?? { profiles: [], runs: [], lastAreas: {}, rules: { homeArea: true, rotation: true, thirdPartyClearance: true }, people: [], pathBays: {} },
   );
   // Recounts asked from Count approval this session, by line (shown until the page reloads with them).
   const [lineRecounts, setLineRecounts] = useState<Record<string, string>>({});
@@ -121,9 +127,14 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
   const activeStockTake = activeSt?.id ?? "";
   /** The sign-off gates of the active stock take's type. */
   const chain = chainFor(activeSt?.type);
+  // Takes planned this year (those set up) and done (Completed) drive the frequency-adherence KPI.
+  const takes = { planned: stockTakes.length, done: stockTakes.filter((x) => x.status === "Completed").length };
   const kpis = useMemo(
-    () => (governance ? governanceKpis({ input: { counts, stacks, baskets }, reconItems, variances, exceptions, stockTake: activeStockTake, gov: governance }) : undefined),
-    [governance, counts, stacks, baskets, reconItems, variances, exceptions, activeStockTake],
+    () =>
+      governance
+        ? governanceKpis({ input: { counts, stacks, baskets }, reconItems, variances, exceptions, stockTake: activeStockTake, gov: governance, takes, reconLoaded: reconItems.length > 0 })
+        : undefined,
+    [governance, counts, stacks, baskets, reconItems, variances, exceptions, activeStockTake, stockTakes],
   );
   const kpisFrozen = !!governance?.history.some((h) => h.stockTake === activeStockTake && h.frozenOn);
   const kpisSaved = useRef(false);
@@ -133,7 +144,8 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     source.saveKpis(kpis, false).catch((e: unknown) => console.warn("Governance KPIs not saved:", e));
   }, [kpis, kpisFrozen, source]);
 
-  const me = person.name;
+  /** The sign-off gate this user signs: the gate whose named signer is them (if any). */
+  const myGate = GATES.find((g) => signerOf(g.gate).name === me)?.gate;
 
   /**
    * A different counter for a blind recount: present on the published allocation
@@ -184,9 +196,13 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
 
   return {
     role,
+    /** Every app role the signed-in user holds (from their Dataverse security roles). */
+    roles,
+    /** Can the user act in this area? Any one of their roles granting it is enough. */
+    can: (area: string) => canAny(roles, area),
     me,
     /** The sign-off gate of the person viewing, if they sign one. */
-    myGate: person.gate,
+    myGate,
     toast,
     stockTakes,
     sheets,
@@ -218,6 +234,12 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     /** XBS stuffing dates (shipped reports) loaded for the active stock take; they correct the tracker's. */
     xbsStuffing,
     transferReports,
+    /** Stock-transfer lines (from/to warehouse, issued/received kg) for the weekly position's ± transfers leg. */
+    transferLines: data.transferLines,
+    /** Opening baseline (last confirmed physical, by warehouse × outturn) and the take it came from. */
+    opening: data.opening,
+    openingFrom: data.openingFrom,
+    openingDate: data.openingDate,
     /** The warehouse's sub-product registers loaded for the active stock take (book side of off-system stock). */
     subProducts,
     /** Day limits of the afloat ageing buckets (setting AfloatAgeingDays), if set. */
@@ -283,12 +305,6 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     flash,
     /** A counter's photo (Dataverse Note), loaded when someone opens it. */
     photo: (id: string) => source.photo(id),
-
-    setPerson(name: string) {
-      const p = PEOPLE.find((x) => x.name === name) ?? PEOPLE[0];
-      setPersonState(p);
-      flash(`Viewing as ${p.name}, ${p.gate ?? p.role}.`);
-    },
 
     createStockTake(st: StockTake) {
       setStockTakes((xs) => [st, ...xs]);
@@ -775,7 +791,7 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
           // The chain's last signature makes the governance KPIs final: saved as at now and never recalculated.
           if (!last || !governance || kpisFrozen || !source.saveKpis) return;
           const final = { ...governance, financeSignedOn: new Date().toISOString() };
-          const k = governanceKpis({ input: { counts, stacks, baskets }, reconItems, variances, exceptions, stockTake: activeStockTake, gov: final });
+          const k = governanceKpis({ input: { counts, stacks, baskets }, reconItems, variances, exceptions, stockTake: activeStockTake, gov: final, takes, reconLoaded: reconItems.length > 0 });
           if (!k) return;
           // The signature is saved by now; a failed freeze must not undo it on screen.
           const saved = await source.saveKpis(k, true).then(() => true, (e: unknown) => (console.warn("Governance KPIs not frozen:", e), false));

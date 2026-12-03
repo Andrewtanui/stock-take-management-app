@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { AFLOAT_DEFAULT, AFLOAT_EXCLUDED, AFLOAT_GROUPS, AGEING_DEFAULT, NOT_IN_537_DAYS, afloatAgeing, afloatBags, afloatShipments, type AfloatGroup } from "../data/afloat";
-import { can } from "../data/repository";
 import { useStore } from "../data/store";
 import { Chip, n, type Tone } from "../ui/kit";
 
@@ -23,7 +22,7 @@ const LABEL = "Afloat from the shipment tracker";
  */
 export default function AfloatPanel() {
   const store = useStore();
-  const allowed = can(store.role, "Reconciling items");
+  const allowed = store.can("Reconciling items");
   const [months, setMonths] = useState(2);
   const [groups, setGroups] = useState<AfloatGroup[]>(AFLOAT_DEFAULT);
   const [all, setAll] = useState(false);

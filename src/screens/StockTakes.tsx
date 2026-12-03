@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { IMPORTS, chainFor, SITES, allLines, can, site } from "../data/repository";
+import { IMPORTS, chainFor, SITES, allLines, site } from "../data/repository";
 import { lineInScope, scopeWords, shortType, type StockScope } from "../data/scope";
 import { hasLayout, IBERO_ROWS, parseSection, sectionList, sectionsWords } from "../shared/sections";
 import { useStore } from "../data/store";
@@ -15,7 +15,7 @@ export default function StockTakes() {
   const [sel, setSel] = useState(store.activeStockTake || store.stockTakes[0]?.id || "");
   const [creating, setCreating] = useState(false);
   const [closing, setClosing] = useState(false);
-  const allowed = can(store.role, "Create and close stock takes");
+  const allowed = store.can("Create and close stock takes");
   const list = store.stockTakes.filter((s) => (filter === "mine" ? s.createdBy === store.me : filter === "open" ? s.status !== "Completed" : true));
   const st = store.stockTakes.find((s) => s.id === sel) ?? store.stockTakes[0];
   // The selected stock take's own chain (ad hoc and 100% counts take a shorter one).

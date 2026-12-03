@@ -67,7 +67,7 @@ export const ROLES = [
   },
   {
     name: "STK Operations Admin",
-    misc: ["ReadRecordAuditHistory", "ReadAuditSummary"], // Set-up › Audit log reads Dataverse audit history across the stk_ tables
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
     about: "Runs the stock take: set-up, counter allocation, approvals, variances, exceptions; signs the Operations gate.",
     tables: {
       ...READ_ALL_MGMT,
@@ -91,7 +91,7 @@ export const ROLES = [
   },
   {
     name: "STK Warehouse Manager",
-    misc: ["ReadRecordAuditHistory", "ReadAuditSummary"], // Set-up › Audit log reads Dataverse audit history across the stk_ tables
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
     about: "Approves count sheets, decides variances; signs the Warehouse gate.",
     tables: {
       ...READ_ALL_MGMT,
@@ -107,7 +107,7 @@ export const ROLES = [
   },
   {
     name: "STK Trading",
-    misc: ["ReadRecordAuditHistory", "ReadAuditSummary"], // Set-up › Audit log reads Dataverse audit history across the stk_ tables
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
     about: "Direct purchases, contract exceptions, mapping requests; signs the Trading gate.",
     tables: {
       ...READ_ALL_MGMT,
@@ -120,8 +120,21 @@ export const ROLES = [
     },
   },
   {
+    name: "STK Logistics",
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
+    about: "Transit, afloat and weight-loss: decides variance causes and owns/closes logistics exceptions.",
+    tables: {
+      ...READ_ALL_MGMT,
+      stk_variance: "RW", // decides variance causes (transit / weight loss)
+      stk_exception: "CRWA", // owns and closes logistics exceptions
+      stk_comment: "CR", // comment threads: add, never edit or delete
+      stk_signoff: "CR",
+      stk_kpisnapshot: "CRW", // the Hub refreshes governance KPIs for whoever has it open; frozen at Finance sign-off
+    },
+  },
+  {
     name: "STK Finance",
-    misc: ["ReadRecordAuditHistory", "ReadAuditSummary"], // Set-up › Audit log reads Dataverse audit history across the stk_ tables
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
     about: "Decides mapping changes and variances, prepares and certifies the position; signs the Finance gate.",
     tables: {
       ...READ_ALL_MGMT,
@@ -139,7 +152,7 @@ export const ROLES = [
   },
   {
     name: "STK IT Admin",
-    misc: ["ReadRecordAuditHistory", "ReadAuditSummary"], // Set-up › Audit log reads Dataverse audit history across the stk_ tables
+    misc: ["ReadRecordAuditHistory", "ReadAuditSummary", "ReadRole"], // audit history (Set-up › Audit log) + ReadRole so the Hub can map the signed-in user's security roles to app roles
     about: "Warehouses, packing types, settings and problem-report triage.",
     tables: {
       ...READ_ALL_MGMT,

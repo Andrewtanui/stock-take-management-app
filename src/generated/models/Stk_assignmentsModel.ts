@@ -12,6 +12,11 @@ export const Stk_assignmentsstatuscode = {
   2: 'Inactive'
 } as const;
 export type Stk_assignmentsstatuscode = keyof typeof Stk_assignmentsstatuscode;
+export const Stk_assignmentsstk_role = {
+  614500000: 'Dispatch',
+  614500001: 'Receive'
+} as const;
+export type Stk_assignmentsstk_role = keyof typeof Stk_assignmentsstk_role;
 
 export interface Stk_assignmentsBase {
   importsequencenumber?: number;
@@ -23,6 +28,7 @@ export interface Stk_assignmentsBase {
   "stk_counter@odata.bind": string;
   stk_name: string;
   stk_plannedbags?: number;
+  stk_role?: Stk_assignmentsstk_role;
   stk_rows?: string;
   stk_sections?: string;
   "stk_site@odata.bind": string;
@@ -36,6 +42,7 @@ export interface Stk_assignments extends Stk_assignmentsBase {
   modifiedon?: string;
   statecodename?: string;
   statuscodename?: string;
+  stk_rolename?: string;
   versionnumber?: number;
   createdby?: object;
   _createdby_value?: string;

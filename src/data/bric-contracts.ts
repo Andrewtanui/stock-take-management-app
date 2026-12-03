@@ -8,7 +8,7 @@
 // The 537 has no stuffing date; XBS's shipped-per-contract report would make it exact.
 // August 2026: 36,417.4 bags against Finance's afloat 36,076 (0.9% apart).
 
-import type { ComtrasLine } from "./comtras-parse";
+import { kenyaClassifier, type ComtrasLine } from "./comtras-parse";
 import type { ContractLine } from "./contracts-parse";
 
 export interface BricContract {
@@ -43,9 +43,9 @@ export interface TimingLine {
 }
 
 const KIND: Record<number, TimingLine["kind"]> = { 11: "Purchase invoice", 21: "Sales invoice", 65: "Purchase credit note", 71: "Sales credit note" };
-const kenya = (l: ComtrasLine) => /kenya/i.test(l.origin);
 
-export function bricByContract(comtras: ComtrasLine[], journal: ContractLine[], cutOff: string) {
+export function bricByContract(comtras: ComtrasLine[], journal: ContractLine[], cutOff: string, kenyaCodes?: Set<string>) {
+  const kenya = kenyaClassifier(comtras, kenyaCodes);
   const held = comtras.filter((l) => kenya(l) && (l.lineType === "Inventory" || l.lineType === "Longs"));
   const byPurchase = new Map<string, ContractLine[]>();
   for (const l of journal) if (l.purchaseContract) byPurchase.set(l.purchaseContract, [...(byPurchase.get(l.purchaseContract) ?? []), l]);

@@ -9,6 +9,7 @@
 // Physical lots are placed in a basket through their XBS line (batch, else
 // outturn); lots XBS doesn't know go to "No basket".
 
+import { kenyaClassifier } from "./comtras-parse";
 import { allLines, basketMap, comtrasPosition, PACK_TYPES, SITES } from "./repository";
 import { comparable, currentCounts } from "./reports";
 import type { BasketMap, CountRow, PrimaryBasket, ReconItem, Site, StackInfo, XbsLine } from "./types";
@@ -70,8 +71,9 @@ const finish = (r: ReconRow): ReconRow => ({ ...r, cover: r.xbsWhole ? r.xbs / r
 export function comtrasByCode() {
   const p = comtrasPosition();
   if (!p) return undefined;
+  const kenya = kenyaClassifier(p.lines, new Set(basketMap().map((b) => b.code)));
   const m = new Map<string, number>();
-  for (const l of p.lines) if (/kenya/i.test(l.origin) && l.lineType !== "Short") m.set(l.quality, (m.get(l.quality) ?? 0) + l.bags60);
+  for (const l of p.lines) if (kenya(l) && l.lineType !== "Short") m.set(l.quality, (m.get(l.quality) ?? 0) + l.bags60);
   return m;
 }
 

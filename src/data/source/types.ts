@@ -2,9 +2,9 @@
 // Two implementations: ./mock (demo data in the browser) and ./dataverse (the
 // IBKY Stock Take tables). Pick one with VITE_DATA=mock|dataverse.
 
-import type { TransferUpload } from "../transfers-parse";
+import type { TransferLine, TransferUpload } from "../transfers-parse";
 import type { RecountPlan, RecountSheetRow } from "../recount-import";
-import type { ReconItem, ThreadComment } from "../types";
+import type { ReconItem, Role, ThreadComment } from "../types";
 import type { GovernanceData } from "../governance";
 import type { Kpi } from "../kpi";
 import type { ComtrasLine, ComtrasUpload } from "../comtras-parse";
@@ -76,6 +76,12 @@ export interface Reference {
 /** Everything the management app works with after start-up. */
 export interface MgmtData {
   reference: Reference;
+  /**
+   * The signed-in user and the app roles mapped from their Dataverse security roles.
+   * A user with no STK management role has an empty `roles` array: they can view every
+   * screen but can't act on anything. Mock supplies a demo identity.
+   */
+  me?: { name: string; roles: Role[] };
   /** Secondary → primary basket mapping (from stk_basketmap). Mock derives it from XBS names. */
   baskets?: BasketMap[];
   /** Sign-off so far on the active stock take. */
@@ -115,6 +121,14 @@ export interface MgmtData {
   xbsStuffing?: XbsStuffingSet;
   /** XBS stock transfer and weighbridge ticket reports loaded for the active stock take (evidence on weight losses). */
   transferReports?: TransferReport[];
+  /** The stock-transfer lines themselves (from/to warehouse, issued/received kg), for the weekly position's ± transfers leg. */
+  transferLines?: TransferLine[];
+  /** Opening baseline for the Weekly position: the last confirmed physical (prior Completed take), summed by warehouse × outturn (kg). */
+  opening?: { site: SiteCode; outturn: string; kg: number }[];
+  /** Name of the stock take the opening baseline came from. */
+  openingFrom?: string;
+  /** Count date of that prior take — the start of the movement period (movements after it count). */
+  openingDate?: string;
   /** The warehouse's sub-product registers (sub-products report, franchise inventory) loaded for the active stock take. */
   subProducts?: SubProductSet;
   /** Setting AfloatAgeingDays ("30,60"): day limits of the afloat ageing buckets. */
@@ -149,6 +163,8 @@ export interface AllocationData {
   people: { id: string; name: string }[];
   /** Open recounts per person (user id), so new ones go to whoever has fewest. */
   openRecounts?: Record<string, number>;
+  /** ISS-53: walkway/skip bays per building (the PathBays setting), left out of the bay-column allocation. */
+  pathBays: Partial<Record<SiteCode, Set<number>>>;
 }
 
 /** Who signed each gate of the active stock take. */

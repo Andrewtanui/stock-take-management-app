@@ -56,6 +56,9 @@ p { margin: 0; }
 .role-label { font-size: 12px; opacity: 0.8; }
 .role select { height: 30px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent; color: var(--brand-white); font-weight: 700; font-size: 14px; }
 .role select option { color: var(--text); }
+.role-who { display: flex; flex-direction: column; line-height: 1.2; padding-right: 6px; }
+.role-name { font-weight: 700; font-size: 14px; color: var(--brand-white); }
+.role-roles { font-size: 11px; opacity: 0.85; color: var(--brand-white); }
 
 .rail { position: sticky; top: var(--topbar-h); height: calc(100vh - var(--topbar-h)); overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px 12px; background: var(--surface); border-right: 1px solid var(--hair); }
 .rail-st { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px 14px 14px; border: 0; border-radius: var(--r-md); background: var(--surface); box-shadow: 0 0 0 1px var(--hair); text-align: left; }
@@ -189,6 +192,11 @@ textarea.input { resize: vertical; }
 .table tr:last-child td { border-bottom: 0; }
 .table .num { text-align: right; }
 .table .total td { font-weight: 800; background: var(--page); border-bottom: 0; }
+.field-inline { display: inline-flex; align-items: center; gap: 8px; }
+.input-sm { width: auto; min-height: 36px; padding: 6px 10px; font-size: 14px; }
+.table tr.clickable { cursor: pointer; }
+.table tr.clickable:hover td { background: var(--page); }
+.table tr.row-open td { background: var(--page); font-weight: 700; }
 .table-tight td, .table-tight th { padding: 8px 12px; }
 .table-select tbody tr { cursor: pointer; transition: background-color 0.1s; }
 .table-select tbody tr:hover { background: color-mix(in srgb, var(--brand-black) 2.5%, var(--brand-white)); }

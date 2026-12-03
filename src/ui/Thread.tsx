@@ -4,7 +4,7 @@ import { useStore } from "../data/store";
 import type { Dept, Role, ThreadComment } from "../data/types";
 
 const DEPTS: Dept[] = ["Operations", "Warehouse", "Trading", "Finance", "Logistics", "Quality"];
-const DEPT_OF: Partial<Record<Role, Dept>> = { "Operations Admin": "Operations", "Warehouse Manager": "Warehouse", Trading: "Trading", Finance: "Finance" };
+const DEPT_OF: Partial<Record<Role, Dept>> = { "Operations Admin": "Operations", "Warehouse Manager": "Warehouse", Trading: "Trading", Finance: "Finance", Logistics: "Logistics" };
 
 /**
  * The comment thread on an exception or a variance: each department's explanation, with who said it
@@ -12,7 +12,7 @@ const DEPT_OF: Partial<Record<Role, Dept>> = { "Operations Admin": "Operations",
  */
 export function Thread({ on, target }: { on: ThreadComment["on"]; target: string }) {
   const store = useStore();
-  const own = DEPT_OF[store.role];
+  const own = store.role ? DEPT_OF[store.role] : undefined;
   const [text, setText] = useState("");
   const [dept, setDept] = useState<Dept>(own ?? "Operations");
   const list = store.comments.filter((c) => c.on === on && c.target === target);

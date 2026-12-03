@@ -191,6 +191,16 @@
           "entitySetName": "stk_weightickets",
           "logicalName": "stk_weighticket",
           "isHidden": false
+        },
+        "securityroles": {
+          "entitySetName": "roles",
+          "logicalName": "role",
+          "isHidden": false
+        },
+        "systemuserroles": {
+          "entitySetName": "systemuserrolescollection",
+          "logicalName": "systemuserroles",
+          "isHidden": false
         }
       },
       "environmentVariableName": ""

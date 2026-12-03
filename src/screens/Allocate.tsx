@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { ArrowLeftRight, RotateCcw, Send, Shuffle, TriangleAlert } from "lucide-react";
-import { allocate, buildAreas, rebalanceAllocation, ruleBreaks, rng, shuffle, type AllocCounter, type Area, type Plan } from "../data/allocate";
+import { allocate, allocatePaired, buildAreas, rebalanceAllocation, ruleBreaks, rng, shuffle, type AllocCounter, type Area, type PairedPlan, type Plan } from "../data/allocate";
 import { lineInScope } from "../data/scope";
-import { SITES, allLines, can } from "../data/repository";
+import { SITES, allLines } from "../data/repository";
 import { useStore } from "../data/store";
 import type { AllocationChange, CounterProfile, CountRow, SiteCode } from "../data/types";
 import { hasLayout, layoutOf, zoneInSection } from "../shared/sections";
@@ -45,8 +45,8 @@ export default function Allocate() {
 
 function AllocateTab() {
   const store = useStore();
-  const allowed = can(store.role, "Allocate counters");
-  const { profiles, runs, rules, lastAreas } = store.allocation;
+  const allowed = store.can("Allocate counters");
+  const { profiles, runs, rules, lastAreas, pathBays } = store.allocation;
   const st = store.stockTake;
   const published = runs.find((r) => r.status === "Published");
   const active = profiles.filter((p) => p.active);
@@ -56,6 +56,15 @@ function AllocateTab() {
   const [changes, setChanges] = useState<AllocationChange[]>([]);
   const [pick, setPick] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+
+  // 100% (zero-out): every area is counted by a dispatcher + a receiver, from two fixed crews.
+  const is100 = st?.type === "100% stock take";
+  const [paired, setPaired] = useState<PairedPlan | null>(null);
+  const [crew, setCrew] = useState<Record<string, "dispatch" | "receive">>({});
+  // Default crew: split the active counters evenly; the supervisor adjusts with the toggle.
+  const defaultDispatch = useMemo(() => new Set(active.filter((_, i) => i % 2 === 0).map((p) => p.userId)), [active]);
+  const roleOf = (id: string): "dispatch" | "receive" => crew[id] ?? (defaultDispatch.has(id) ? "dispatch" : "receive");
+  const presentIn = (r: "dispatch" | "receive") => active.filter((p) => present.has(p.userId) && roleOf(p.userId) === r);
 
   const thirdParty = useMemo(() => new Set(SITES.filter((s) => s.thirdParty).map((s) => s.code)), []);
   // Only the stock take's scope is allocated: an ad hoc on row A hands out row A, never the whole warehouse.
@@ -71,6 +80,68 @@ function AllocateTab() {
     closed,
   });
 
+  // Allocation phase. Ibero and third parties are usually counted on different days, so the supervisor
+  // allocates one at a time. Ibero/Mill is random (bay columns); third parties are chosen BY HAND below.
+  const [phase, setPhase] = useState<"ibero" | "third">("ibero");
+  const scopedLines = useMemo(
+    () => (is100 ? lines : lines.filter((l) => (phase === "ibero" ? !thirdParty.has(l.wh) : thirdParty.has(l.wh)))),
+    [lines, phase, thirdParty, is100],
+  );
+  // Third-party sites in scope, by bags (biggest first).
+  const tpSites = useMemo(() => {
+    const m = new Map<SiteCode, number>();
+    for (const l of lines) if (thirdParty.has(l.wh)) m.set(l.wh, (m.get(l.wh) ?? 0) + l.bg);
+    return [...m.entries()].map(([site, bags]) => ({ site, bags })).sort((a, b) => b.bags - a.bags);
+  }, [lines, thirdParty]);
+  // Manual third-party allocation: counterId -> site (one site per counter; a site takes several).
+  const [tpAssign, setTpAssign] = useState<Record<string, SiteCode>>({});
+  const changePhase = (p: "ibero" | "third") => {
+    setPhase(p);
+    setPlan(null);
+    setPaired(null);
+    setPick([]);
+  };
+  const toggleTp = (cid: string, site: SiteCode) =>
+    setTpAssign((a) => {
+      const x = { ...a };
+      if (x[cid] === site) delete x[cid];
+      else x[cid] = site;
+      return x;
+    });
+
+  /** Builds a Plan from the hand-picked third-party assignments: one (counter, site) per pick, a site
+   * split evenly across its counters. Sites with no counter are left out (counted another day). */
+  const buildThirdPartyPlan = (): Plan => {
+    const presentActive = active.filter((p) => present.has(p.userId));
+    const bySite = new Map<SiteCode, string[]>();
+    for (const p of presentActive) {
+      const s = tpAssign[p.userId];
+      if (s) bySite.set(s, [...(bySite.get(s) ?? []), p.userId]);
+    }
+    const rows = presentActive
+      .map((p) => {
+        const site = tpAssign[p.userId];
+        if (!site) return { counterId: p.userId, name: p.name, areas: [] as Area[], bags: 0 };
+        const team = bySite.get(site)!;
+        const bags = Math.round((tpSites.find((x) => x.site === site)?.bags ?? 0) / team.length);
+        const idx = team.indexOf(p.userId);
+        const area: Area = { key: idx === 0 ? site : `${site}#${idx + 1}`, site, section: "", bags, label: team.length > 1 ? `${siteName(site)} (team of ${team.length})` : siteName(site) };
+        return { counterId: p.userId, name: p.name, areas: [area], bags };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const unassignedSites = tpSites.filter((x) => !bySite.has(x.site));
+    const loads = rows.filter((r) => r.bags > 0).map((r) => r.bags);
+    const spreadPct = loads.length ? Math.round(((Math.max(...loads) - Math.min(...loads)) / Math.max(...loads)) * 100) : 0;
+    const warnings = unassignedSites.length ? [`No counter yet (count another day, or assign one): ${unassignedSites.map((x) => siteName(x.site)).join(", ")}`] : [];
+    return { seed: 0, rows, unassigned: [], spreadPct, rotationRepeats: 0, multiSite: 0, warnings, rules };
+  };
+  const buildTp = () => {
+    setPlan(buildThirdPartyPlan());
+    setMode("new");
+    setChanges([{ at: now(), by: store.me, what: `Third-party sites assigned by hand` }]);
+    setPick([]);
+  };
+
   /**
    * A fresh random plan. If counting has already started, every area with counts
    * stays with whoever counted most of it (at a third-party site, one team place
@@ -83,7 +154,7 @@ function AllocateTab() {
     const fixed: { counterId: string; area: Area }[] = [];
     const rest: Area[] = [];
     const placed = new Map<SiteCode, Set<string>>();
-    const built = buildAreas(lines, counters.length, thirdParty, siteName);
+    const built = buildAreas(scopedLines, counters.length, thirdParty, siteName, pathBays);
     for (const a of built) {
       const tally = new Map<string, number>();
       for (const c of store.counts) {
@@ -104,7 +175,7 @@ function AllocateTab() {
     const gone = [...new Set(fixed.map((f) => f.counterId))].filter((id) => !present.has(id)).map((id) => ({ id, name: nameOf(id), closed: true }) as AllocCounter);
     let next: Plan;
     if (fixed.length) {
-      next = allocate({ lines, counters: [...counters, ...gone], rules, thirdParty, siteName, areas: rest, fixed });
+      next = allocate({ lines: scopedLines, counters: [...counters, ...gone], rules, thirdParty, siteName, areas: rest, fixed });
       next.warnings = [`${fixed.length} area(s) already counted stay with whoever counted them.`, ...next.warnings];
     } else {
       // Auto-cap: a scope splits into only so many non-overlapping areas; if more counters are present
@@ -116,7 +187,7 @@ function AllocateTab() {
         used = sh.slice(0, built.length);
         spare = sh.slice(built.length);
       }
-      next = allocate({ lines, counters: used, rules, thirdParty, siteName, areas: built });
+      next = allocate({ lines: scopedLines, counters: used, rules, thirdParty, siteName, areas: built });
       if (spare.length) {
         next.rows = [...next.rows, ...spare.map((c) => ({ counterId: c.id, name: c.name, areas: [], bags: 0 }))].sort((a, b) => a.name.localeCompare(b.name));
         next.warnings = [
@@ -144,7 +215,7 @@ function AllocateTab() {
       .map((c) => ({ counterId: idOf(c), site: c.site, zone: hasLayout(c.site) ? c.stack : undefined }))
       .filter((c): c is { counterId: string; site: SiteCode; zone: string | undefined } => !!c.counterId);
     const presentCounters = active.filter((p) => present.has(p.userId)).map((p) => counterOf(p));
-    const next = rebalanceAllocation({ lines, counts, present: presentCounters, nameOf, rules, thirdParty, siteName });
+    const next = rebalanceAllocation({ lines: scopedLines, counts, present: presentCounters, nameOf, rules, thirdParty, siteName });
     setPlan(next);
     setMode("rebalance");
     const kept = counts.length;
@@ -175,6 +246,46 @@ function AllocateTab() {
     if (name) setPlan(null);
   };
 
+  /** 100%: pair the dispatch crew with the receive crew over the same areas. */
+  const generatePaired = () => {
+    const toCounter = (p: CounterProfile) => counterOf(p);
+    setPaired(
+      allocatePaired({
+        lines: scopedLines,
+        dispatchers: presentIn("dispatch").map(toCounter),
+        receivers: presentIn("receive").map(toCounter),
+        rules,
+        thirdParty,
+        siteName,
+        pathBays,
+      }),
+    );
+    setChanges([]);
+    setPick([]);
+  };
+
+  /** 100%: merge the two per-crew plans into one role-tagged Plan and publish (two assignments per area). */
+  const publishPaired = async () => {
+    if (!paired) return;
+    const mergedPlan: Plan = {
+      seed: paired.seed,
+      rows: [
+        ...paired.dispatch.rows.filter((r) => r.areas.length).map((r) => ({ ...r, role: "dispatch" as const })),
+        ...paired.receive.rows.filter((r) => r.areas.length).map((r) => ({ ...r, role: "receive" as const })),
+      ],
+      unassigned: paired.unassigned.map((u) => u.area),
+      spreadPct: paired.spreadPct,
+      rotationRepeats: paired.dispatch.rotationRepeats + paired.receive.rotationRepeats,
+      multiSite: paired.dispatch.multiSite + paired.receive.multiSite,
+      warnings: paired.warnings,
+      rules,
+    };
+    setBusy(true);
+    const name = await store.publishAllocation({ plan: mergedPlan, present: [...present], changes });
+    setBusy(false);
+    if (name) setPaired(null);
+  };
+
   if (!st) return <p className="empty">There's no stock take in progress. Create one under Stock takes first.</p>;
   const shown = plan ?? published?.plan ?? null;
   const max = Math.max(1, ...(shown?.rows.map((r) => r.bags) ?? [1]));
@@ -186,13 +297,31 @@ function AllocateTab() {
       <div className="stats">
         <Stat label="Stock take" value={st.title.replace(/^Monthly Stock Take - /, "")} note={st.type} />
         <Stat label="Counters present" value={`${presentCount} of ${active.length}`} note="Active counter profiles" />
-        <Stat label="Expected bags" value={n(lines.reduce((s, l) => s + l.bg, 0))} note="From the stock take's XBS import" />
+        <Stat label="Expected bags" value={n(scopedLines.reduce((s, l) => s + l.bg, 0))} note={is100 ? "From the stock take's XBS import" : phase === "ibero" ? "Ibero & Mill only" : "Third parties only"} />
         <Stat
           label="Current allocation"
           value={published ? published.name : "None yet"}
           note={published ? `Published ${published.at ?? ""}${published.by ? ` by ${published.by}` : ""}` : "Counters keep their old rows until one is published"}
         />
       </div>
+
+      {!is100 && (
+        <section className="panel">
+          <div className="row-between">
+            <h2 className="h3">What to allocate</h2>
+            <span className="muted small">{phase === "third" ? "Choose who goes to each site by hand" : "Ibero & Mill bays, shared out at random"}</span>
+          </div>
+          <span className="seg" role="group" aria-label="What to allocate">
+            <button type="button" disabled={!allowed} aria-pressed={phase === "ibero"} onClick={() => changePhase("ibero")}>
+              Ibero &amp; Mill
+            </button>
+            <button type="button" disabled={!allowed} aria-pressed={phase === "third"} onClick={() => changePhase("third")}>
+              Third parties
+            </button>
+          </span>
+          <p className="muted small">Ibero and the third parties are often counted on different days — allocate one, publish, then the other. Third-party publishing replaces the current assignments; counts already taken are never moved.</p>
+        </section>
+      )}
 
       <section className="panel">
         <div className="row-between">
@@ -235,28 +364,171 @@ function AllocateTab() {
                     </span>
                   </span>
                 </label>
+                {is100 && present.has(p.userId) && (
+                  <span className="seg" role="group" aria-label={`${p.name}'s crew`}>
+                    <button type="button" disabled={!allowed} aria-pressed={roleOf(p.userId) === "dispatch"} onClick={() => setCrew((c) => ({ ...c, [p.userId]: "dispatch" }))}>
+                      Dispatch
+                    </button>
+                    <button type="button" disabled={!allowed} aria-pressed={roleOf(p.userId) === "receive"} onClick={() => setCrew((c) => ({ ...c, [p.userId]: "receive" }))}>
+                      Receive
+                    </button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
         )}
+        {is100 && !!presentCount && (
+          <p className="muted small">
+            Dispatch crew: {presentIn("dispatch").length} · Receive crew: {presentIn("receive").length} — each area is paired, one from each crew.
+          </p>
+        )}
         {allowed && (
           <div className="btn-row">
-            <button className="btn btn-primary" disabled={!presentCount} onClick={generate}>
-              <Shuffle size={18} aria-hidden /> {plan && mode === "new" ? "Reshuffle" : "Generate allocation"}
-            </button>
-            {published && (
-              <button className="btn" disabled={!presentCount} onClick={rebalance}>
-                <RotateCcw size={18} aria-hidden /> Rebalance what's not counted yet
+            {is100 ? (
+              <button className="btn btn-primary" disabled={!presentIn("dispatch").length || !presentIn("receive").length} onClick={generatePaired}>
+                <Shuffle size={18} aria-hidden /> {paired ? "Reshuffle pairs" : "Generate pairs"}
               </button>
+            ) : phase === "third" ? (
+              <span className="muted small">Pick who goes to each site below, then build the plan.</span>
+            ) : (
+              <>
+                <button className="btn btn-primary" disabled={!presentCount} onClick={generate}>
+                  <Shuffle size={18} aria-hidden /> {plan && mode === "new" ? "Reshuffle" : "Generate allocation"}
+                </button>
+                {published && (
+                  <button className="btn" disabled={!presentCount} onClick={rebalance}>
+                    <RotateCcw size={18} aria-hidden /> Rebalance what's not counted yet
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
       </section>
 
-      {shown && (
+      {!is100 && phase === "third" && (
+        <section className="panel">
+          <h2 className="h3">2. Who counts each third-party site</h2>
+          <p className="muted small">
+            Tap a counter to send them to a site. A counter goes to one site; a site can take several (e.g. AGL). Leave a site empty to count it another day.
+          </p>
+          {!tpSites.length ? (
+            <p className="muted">No third-party sites in this stock take's scope.</p>
+          ) : !active.some((p) => present.has(p.userId)) ? (
+            <p className="muted">Tick who's here today above first, then assign them to sites.</p>
+          ) : (
+            tpSites.map((s, i) => {
+              const here = active.filter((p) => present.has(p.userId) && tpAssign[p.userId] === s.site);
+              return (
+                <div key={s.site} style={i ? { marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--line, #e2e8f0)" } : undefined}>
+                  <div className="row-between">
+                    <strong>{siteName(s.site)}</strong>
+                    <span className="muted small">
+                      {n(s.bags)} bags · {here.length} counter{here.length === 1 ? "" : "s"}
+                      {here.length ? ` · ~${n(Math.round(s.bags / here.length))} bags each` : ""}
+                    </span>
+                  </div>
+                  <ul className="present-list">
+                    {active
+                      .filter((p) => present.has(p.userId))
+                      .map((p) => {
+                        const on = tpAssign[p.userId] === s.site;
+                        const elsewhere = tpAssign[p.userId] && !on ? tpAssign[p.userId] : undefined;
+                        return (
+                          <li key={p.userId}>
+                            <label className="check-line">
+                              <input type="checkbox" disabled={!allowed} checked={on} onChange={() => toggleTp(p.userId, s.site)} />
+                              <span>
+                                <strong>{p.name}</strong>
+                                {elsewhere && <span className="muted small"> · at {siteName(elsewhere)}</span>}
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                </div>
+              );
+            })
+          )}
+          {allowed && tpSites.length > 0 && (
+            <div className="btn-row">
+              <button className="btn btn-primary" disabled={!Object.keys(tpAssign).length} onClick={buildTp}>
+                <Send size={18} aria-hidden /> Build the plan
+              </button>
+              {Object.keys(tpAssign).length > 0 && (
+                <button className="btn" onClick={() => setTpAssign({})}>
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {is100 && paired && (
         <section className="panel">
           <div className="row-between">
-            <h2 className="h3">{plan ? (mode === "rebalance" ? "2. Rebalanced plan (not published yet)" : "2. Preview (not published yet)") : `Published plan · ${published!.name}`}</h2>
+            <h2 className="h3">2. Preview — dispatch/receive pairs (not published yet)</h2>
+            <span>
+              <Chip tone={paired.spreadPct <= 35 ? "ok" : "warn"}>Workload spread {paired.spreadPct}%</Chip> <Chip tone="neutral">Seed {paired.seed}</Chip>
+            </span>
+          </div>
+          {paired.warnings.length > 0 && (
+            <div className="callout callout-warn">
+              <TriangleAlert size={16} aria-hidden />
+              <ul className="plain">
+                {paired.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Area</th>
+                  <th>Dispatcher</th>
+                  <th>Receiver</th>
+                  <th className="num">Bags</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paired.rows.map((r) => (
+                  <tr key={r.area.key}>
+                    <td>
+                      <Chip tone={hasLayout(r.area.site) ? "info" : "warn"}>{r.area.label}</Chip>
+                    </td>
+                    <td>{r.dispatcherName ?? <span className="t-crit">— none</span>}</td>
+                    <td>{r.receiverName ?? <span className="t-crit">— none</span>}</td>
+                    <td className="num">{n(r.bags)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {allowed && (
+            <div className="btn-row">
+              <button className="btn btn-primary" disabled={busy || paired.unassigned.length > 0} onClick={publishPaired}>
+                <Send size={18} aria-hidden /> {busy ? "Publishing…" : "Publish to the counters"}
+              </button>
+              <button className="btn" onClick={() => setPaired(null)}>
+                Discard
+              </button>
+            </div>
+          )}
+          <p className="hint">
+            Each area is published as two assignments — a dispatcher and a receiver — who count it blind to each other. Reshuffle, or change the crews above and regenerate, to adjust.
+          </p>
+        </section>
+      )}
+
+      {!(is100 && paired) && shown && (
+        <section className="panel">
+          <div className="row-between">
+            <h2 className="h3">{plan ? (mode === "rebalance" ? "2. Rebalanced plan (not published yet)" : `${phase === "third" ? "3" : "2"}. Preview (not published yet)`) : `Published plan · ${published!.name}`}</h2>
             <span>
               <Chip tone={shown.spreadPct <= 35 ? "ok" : "warn"}>Workload spread {shown.spreadPct}%</Chip> <Chip tone="neutral">Seed {shown.seed}</Chip>
             </span>
@@ -379,7 +651,7 @@ const BLANK = (userId = "", name = ""): CounterProfile => ({ userId, name, homeS
 
 function ProfilesTab() {
   const store = useStore();
-  const allowed = can(store.role, "Counter profiles");
+  const allowed = store.can("Counter profiles");
   const { profiles, people } = store.allocation;
   const [edit, setEdit] = useState<CounterProfile | null>(null);
   const [rows, setRows] = useState("");

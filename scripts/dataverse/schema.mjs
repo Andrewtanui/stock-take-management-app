@@ -38,6 +38,8 @@ export const CHOICES = {
   stk_stocktaketype: ["Stock take type", ["Monthly", "100% (zero-out)", "Ad hoc"]], // Ad hoc added 27 Oct 2026
   stk_stocktakestatus: ["Stock take status", ["Count in progress", "Reconciliation", "Sign-off", "Completed"]],
   stk_sheetstatus: ["Count sheet status", ["In progress", "Submitted", "Approved", "Sent back"]],
+  // 100% (zero-out) stock take: each area is counted by a dispatch/receive pair. Null on Monthly/Ad hoc. (25 Nov 2026)
+  stk_assignmentrole: ["Assignment role", ["Dispatch", "Receive"]],
   stk_stackstatus: ["Stack status", ["Not started", "In progress", "Submitted", "Approved", "Sent back"]],
   stk_importstatus: ["Import status", ["Validating", "Imported", "Failed", "Superseded"]],
   stk_primarybasket: ["Primary basket", ["Plus", "FAQ", "Grinder"]],
@@ -523,6 +525,8 @@ export const TABLES = [
       // Bay sections, e.g. "D1-7,D8-14,C/D" (row + bay range, or a between-rows pair). Empty = use stk_rows.
       ["stk_sections", "Sections", s(400)],
       ["stk_plannedbags", "Planned bags", int()],
+      // 100% (zero-out) only: Dispatch or Receive. Null on Monthly/Ad hoc. (25 Nov 2026)
+      ["stk_role", "Role", choice("stk_assignmentrole")],
     ],
     lookups: [
       ["stk_stocktake", "Stock take", "stk_stocktake", true],
@@ -633,6 +637,8 @@ export const TABLES = [
       ["stk_isblind", "Blind recount", bool()],
       ["stk_reference", "Contract / delivery note", s(60)],
       ["stk_countedon", "Counted on", dt()],
+      // 100% (zero-out) only: Dispatch (bags out) or Receive (bags in). Null on Monthly/Ad hoc. (25 Nov 2026)
+      ["stk_role", "Role", choice("stk_assignmentrole")],
     ],
     lookups: [
       ["stk_countsheet", "Count sheet", "stk_countsheet", true],

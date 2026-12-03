@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { PACK_TYPES, can, outturnMap } from "../data/repository";
+import { PACK_TYPES, outturnMap } from "../data/repository";
 import { useStore } from "../data/store";
 import type { BasketMap, PrimaryBasket } from "../data/types";
 import { Chip, Code, Dialog, PageHead, ReadOnly, Tabs, n, type Tone } from "../ui/kit";
@@ -14,8 +14,8 @@ export default function Mapping() {
   const store = useStore();
   const [tab, setTab] = useState<T>("basket");
   const [edit, setEdit] = useState<BasketMap | null>(null);
-  const canRequest = can(store.role, "Request mapping changes");
-  const canApprove = can(store.role, "Approve mapping changes");
+  const canRequest = store.can("Request mapping changes");
+  const canApprove = store.can("Approve mapping changes");
   const pending = store.changes.filter((c) => c.state === "Pending");
 
   return (

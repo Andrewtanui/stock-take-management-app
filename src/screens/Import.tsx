@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { CircleAlert, CircleCheck, CircleX, Download, FileSpreadsheet, Upload } from "lucide-react";
-import { IMPORTS, SITES, can, importChecks } from "../data/repository";
+import { IMPORTS, SITES, importChecks } from "../data/repository";
 import { readXbsFiles, type XbsUpload } from "../data/xbs-parse";
 import { useStore } from "../data/store";
 import ComtrasImport from "./ComtrasImport";
@@ -16,7 +16,7 @@ const STATUS: Record<string, Tone> = { Imported: "ok", Validated: "info", Failed
 
 export default function Import() {
   const store = useStore();
-  const allowed = can(store.role, "Import XBS stock");
+  const allowed = store.can("Import XBS stock");
   const picker = useRef<HTMLInputElement>(null);
   const [upload, setUpload] = useState<XbsUpload | null>(null);
   const [readError, setReadError] = useState<string | null>(null);

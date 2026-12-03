@@ -52,6 +52,19 @@ export interface KpiInput {
   exceptions: { raisedOn: string; closedOn?: string; open: boolean }[];
   /** Level 2 residual in bags (BRIC bridge "unexplained"); undefined when Comtras isn't loaded. */
   unexplainedBags?: number;
+  // --- NKG governance tracker KPIs the system can calculate (folded into this scorecard) ---
+  /** Warehouses in scope and how many are fully counted (completion rate). */
+  warehousesScheduled: number;
+  warehousesCounted: number;
+  /** Gross (absolute) per-lot variance in 60 kg bags — the count-accuracy numerator. */
+  grossVarianceBags: number;
+  /** Stock takes planned this year and how many are Completed (frequency adherence). */
+  takesPlanned: number;
+  takesDone: number;
+  /** Audit-readiness evidence present for this take. */
+  auditSignedSheets: boolean;
+  auditRecon: boolean;
+  auditApproval: boolean;
   targets: KpiTargets;
   asOf: Date;
 }
@@ -239,6 +252,51 @@ export function computeKpis(i: KpiInput): Kpi[] {
       value: v.length ? (auto / v.length) * 100 : null, display: v.length ? pctText((auto / v.length) * 100) : "-", target: "for information",
       status: v.length ? "For information" : "Not measurable",
       detail: `${n0(auto)} of ${n0(v.length)} variances settled by the Level 1 rules.`,
+    });
+  }
+
+  // 13. Stock take completion rate (governance tracker #2): warehouses counted vs scheduled.
+  {
+    const pct = i.warehousesScheduled ? (i.warehousesCounted / i.warehousesScheduled) * 100 : 0;
+    out.push({
+      code: "COMPLETION_RATE", name: "Stock take completion rate", source: "Governance tracker #2", owner: "Operations",
+      value: i.warehousesScheduled ? pct : null, display: i.warehousesScheduled ? `${n0(i.warehousesCounted)} of ${n0(i.warehousesScheduled)}` : "-", target: "100% of warehouses",
+      status: !i.warehousesScheduled ? "Not measurable" : pct >= 100 ? "On target" : i.countClosedAt ? "Off target" : "Running",
+      detail: `${n0(i.warehousesCounted)} of ${n0(i.warehousesScheduled)} warehouses fully counted (${pctText(pct)}).`,
+    });
+  }
+
+  // 14. Count accuracy rate (governance tracker #3): 1 − gross variance ÷ counted.
+  {
+    const pct = i.physicalBags ? (1 - i.grossVarianceBags / i.physicalBags) * 100 : 0;
+    out.push({
+      code: "COUNT_ACCURACY", name: "Count accuracy rate", source: "Governance tracker #3", owner: "Operations / Finance",
+      value: i.physicalBags ? pct : null, display: i.physicalBags ? pctText(pct) : "-", target: "≥ 98%",
+      status: !i.physicalBags ? "Not measurable" : pct >= 98 ? "On target" : i.countClosedAt ? "Off target" : "Running",
+      detail: `Gross variance ${n0(i.grossVarianceBags)} against ${n0(i.physicalBags)} counted bags.`,
+    });
+  }
+
+  // 15. Frequency adherence (governance tracker #8): stock takes done vs planned this year.
+  {
+    const pct = i.takesPlanned ? (i.takesDone / i.takesPlanned) * 100 : 0;
+    out.push({
+      code: "FREQUENCY_ADHERENCE", name: "Frequency adherence", source: "Governance tracker #8", owner: "Finance / Operations",
+      value: i.takesPlanned ? pct : null, display: i.takesPlanned ? `${n0(i.takesDone)} of ${n0(i.takesPlanned)}` : "-", target: "100% of planned takes",
+      status: !i.takesPlanned ? "Not measurable" : pct >= 100 ? "On target" : "Off target",
+      detail: `${n0(i.takesDone)} of ${n0(i.takesPlanned)} planned stock takes completed this year.`,
+    });
+  }
+
+  // 16. Audit readiness (governance tracker #17): signed sheets, reconciliation and approval available.
+  {
+    const parts = [i.auditSignedSheets, i.auditRecon, i.auditApproval];
+    const pct = (parts.filter(Boolean).length / parts.length) * 100;
+    out.push({
+      code: "AUDIT_READINESS", name: "Audit readiness", source: "Governance tracker #17", owner: "Finance",
+      value: pct, display: `${pct.toFixed(0)}%`, target: "≥ 90%",
+      status: pct >= 90 ? "On target" : i.signedAt ? "Off target" : "Running",
+      detail: `Signed sheets ${i.auditSignedSheets ? "✓" : "—"}, reconciliation ${i.auditRecon ? "✓" : "—"}, approval ${i.auditApproval ? "✓" : "—"}.`,
     });
   }
   return out;

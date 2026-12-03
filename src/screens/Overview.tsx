@@ -27,8 +27,10 @@ export default function Overview() {
   // Physical vs XBS over the stock counted so far (same rule as Reconciliation and Reports).
   const rec = netVariance({ counts: store.counts, stacks: store.stacks, baskets: store.baskets });
   const net = rec.pct;
-  const pendingSheets = store.sheets.filter((s) => s.status === "Submitted").length;
-  const rejected = store.sheets.filter((s) => s.status === "Rejected").length;
+  // Dispatch sheets (100%) don't go through approval, so they're neither "waiting" nor counted here.
+  const approvable = store.sheets.filter((s) => s.role !== "dispatch");
+  const pendingSheets = approvable.filter((s) => s.status === "Submitted").length;
+  const rejected = approvable.filter((s) => s.status === "Rejected").length;
   const openVar = store.variances.filter((v) => v.state === "open").length;
   const openEx = store.exceptions.filter((e) => e.status !== "Closed");
   const overdue = openEx.filter((e) => e.dueDays < 0).length;
@@ -69,7 +71,7 @@ export default function Overview() {
 
       <div className="stats">
         <Stat label="Bags counted" value={`${Math.round((done / total) * 100)}%`} note={`${n(done)} of ${n(total)}`} />
-        <Stat label="Count sheets" value={`${store.sheets.filter((s) => s.status === "Approved").length} / ${store.sheets.length}`} note={`${pendingSheets} waiting · ${rejected} sent back`} />
+        <Stat label="Count sheets" value={`${approvable.filter((s) => s.status === "Approved").length} / ${approvable.length}`} note={`${pendingSheets} waiting · ${rejected} sent back`} />
         <Stat
           label="Net variance vs XBS"
           value={rec.counted ? `${signed(net, 2)}%` : "—"}

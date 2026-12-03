@@ -111,10 +111,19 @@ export function draftVariances(
     const k = lotKey(c.site, c.stack, c.batch);
     counted.set(k, [...(counted.get(k) ?? []), c]);
   }
-  const rn = (x?: string) => Number((x ?? "").replace(/\D/g, "")) || 0;
+  // Keep the latest recount round's lines — EXCEPT a recount that found nothing (0 units) does not
+  // supersede an earlier round that found stock: 0 means the recounter could not locate the lot (often
+  // sent to a counter who isn't in that area), not that the lot is gone. So use the latest round that
+  // found stock; only when every round is 0 is the lot treated as empty.
+  const rn = (x?: string) => Number((x ?? "").replace(/\D/g, "")) || 0; // 0 = the first (non-recount) count
+  const roundUnits = (ls: CountFact[]) => ls.reduce((t, c) => t + c.units, 0);
   for (const [k, cs] of counted) {
-    const latest = cs.reduce((m, c) => (c.recount && rn(c.recount) > rn(m) ? c.recount : m), undefined as string | undefined);
-    if (latest) counted.set(k, cs.filter((c) => c.recount === latest));
+    if (!cs.some((c) => c.recount)) continue;
+    const rounds = new Map<number, CountFact[]>();
+    for (const c of cs) rounds.set(rn(c.recount), [...(rounds.get(rn(c.recount)) ?? []), c]);
+    const order = [...rounds.keys()].sort((a, b) => b - a); // highest round first
+    const governing = order.find((r) => roundUnits(rounds.get(r)!) > 0) ?? order[0];
+    counted.set(k, rounds.get(governing)!);
   }
 
   // Which lots to judge: every expected lot on a submitted Ibero stack, and
@@ -182,6 +191,11 @@ export function draftVariances(
     const countedKg = cs.reduce((a, c) => a + c.kg, 0);
     const people = [...new Set(cs.map((c) => c.by))];
 
+    // Nothing counted here and nothing in XBS here: no difference to reconcile. Several counters each
+    // recording 0 at a bay XBS holds nothing in (they looked at the wrong level and found nothing) is
+    // not a duplicate worth raising — and must not read as an accepted "match".
+    if (countedUnits === 0 && expectedUnits === 0 && countedKg < MATCH_TOLERANCE_KG && !mark) continue;
+
     if (people.length <= 1 && countedUnits === expectedUnits && Math.abs(countedKg - expectedKg) < MATCH_TOLERANCE_KG) continue;
 
     const elsewhere = xbs.filter((l) => l.o === outturn && !(l.wh === site && (thirdParty.has(site) || l.z === stackOrEmpty)));
@@ -204,8 +218,10 @@ export function draftVariances(
       cause = "Duplicate entry";
       why = `${people.join(" and ")} each counted this lot here (${cs.map((c) => `${c.units} units at ${c.at}`).join(", ")}). XBS expects ${expectedUnits}.`;
     } else if (!expected.length && elsewhere.length) {
-      cause = "Unposted receipt";
-      why = `Counted ${countedUnits} units here, but XBS still has ${plural(elsewhereUnits, "unit")} of ${outturn} at ${elsewhereWhere}. It looks like the bags moved without the transfer being received in XBS.`;
+      // The outturn is in XBS, just not on this stack: the lot was counted at a different zone than XBS
+      // records. A LOCATION MISMATCH (netting against the short at its XBS zone), not new/unposted stock.
+      cause = "Split lot";
+      why = `${outturn} isn't on this stack in XBS, but XBS has ${plural(elsewhereUnits, "unit")} of it at ${elsewhereWhere}. The ${countedUnits} units counted here are the same lot at a different location than XBS records — a location mismatch, not an unposted receipt (the lot is already in the books). Correct the location in XBS; it offsets the short at ${elsewhereWhere}.`;
     } else if (!expected.length && (twin = typedTwin(site, stackOrEmpty, batch, outturn, countedUnits, countedKg))) {
       // The same bags at the same place under an outturn one or two characters off, which XBS has:
       // the lot typed twice (Aug 2026: KC8181 typed for KCS8181, 50 bags counted twice).

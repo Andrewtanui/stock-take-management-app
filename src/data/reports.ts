@@ -141,6 +141,50 @@ function physicalBy(input: ReportInput, by: "site" | "grade"): ReportOut {
 
 /* ---------- system (XBS) ---------- */
 
+/** Every counted lot, one row each (recounts applied) — the physical count to download and keep. */
+function physicalDetail(input: ReportInput): ReportOut {
+  const counts = currentCounts(input.counts);
+  const rows: Row[] = counts
+    .map((c) => ({
+      wh: short(c.site),
+      location: c.stack,
+      outturn: c.other ? (c.category ?? "Other stock") : c.outturn,
+      grade: c.grade,
+      bags: c.other ? undefined : c.bags,
+      pocketKg: c.pocketKg || undefined,
+      units: c.other ? undefined : c.units,
+      kg: c.kg,
+      eq60: eq(c.kg),
+      kind: c.other ? "Other stock" : c.found ? "Found (not in XBS here)" : "Counted",
+      by: c.by,
+      on: c.countedOn ? new Date(c.countedOn).toLocaleString("en-GB") : "",
+    }))
+    .sort(
+      (a, b) =>
+        String(a.wh).localeCompare(String(b.wh)) || String(a.location).localeCompare(String(b.location)) || String(a.outturn).localeCompare(String(b.outturn)),
+    );
+  const cols: Col[] = [
+    { key: "wh", label: "Warehouse" },
+    { key: "location", label: "Location" },
+    { key: "outturn", label: "Outturn" },
+    { key: "grade", label: "Grade" },
+    { key: "bags", label: "Full bags", kind: "int" },
+    { key: "pocketKg", label: "Pocket kg", kind: "num1" },
+    { key: "units", label: "Units", kind: "int" },
+    { key: "kg", label: "Kg", kind: "num1" },
+    { key: "eq60", label: "60 kg eq", kind: "num1" },
+    { key: "kind", label: "Kind" },
+    { key: "by", label: "Counted by" },
+    { key: "on", label: "Counted on" },
+  ];
+  return {
+    note: counts.length
+      ? `${counts.length} count lines on ${input.stockTake}, one row per lot (recounts replace the first count). Units = full bags + 1 per pocket.`
+      : "No count lines yet on this stock take.",
+    tables: [{ title: "Physical count", columns: cols, rows, total: rows.length ? totalOf(rows, "Total", ["bags", "units", "kg", "eq60"]) : undefined }],
+  };
+}
+
 function systemByWarehouse(): ReportOut {
   const rows = SITES.map((s) => {
     const ls = allLines().filter((l) => l.wh === s.code);
@@ -326,6 +370,160 @@ function locationSummary(input: ReportInput): ReportOut {
   };
 }
 
+/**
+ * 100% (zero-out) only: the location-change list for the warehouse team to post into XBS. For every
+ * lot the RECEIVE crew counted, its new (counted) location beside where XBS currently holds it, so
+ * the data team knows exactly what to edit. Unchanged lots and lots not in XBS are flagged. The next
+ * XBS import confirms the edits. Empty on monthly/ad-hoc counts (no receive crew).
+ */
+function locationChanges(input: ReportInput): ReportOut {
+  const received = currentCounts(input.counts).filter((c) => c.role === "receive" && !c.other);
+  // Where XBS currently holds each outturn (its old location(s)).
+  const oldOf = new Map<string, { wh: SiteCode; z: string }[]>();
+  for (const l of allLines()) {
+    if (!l.o) continue;
+    const arr = oldOf.get(l.o) ?? [];
+    if (!arr.some((a) => a.wh === l.wh && a.z === (l.z ?? ""))) arr.push({ wh: l.wh, z: l.z ?? "" });
+    oldOf.set(l.o, arr);
+  }
+  const rows: Row[] = received.map((c) => {
+    const olds = oldOf.get(c.outturn) ?? [];
+    const sameSpot = olds.some((o) => o.wh === c.site && o.z === c.stack);
+    const change = !olds.length ? "New (not in XBS)" : sameSpot ? "Unchanged" : "Moved";
+    return {
+      outturn: c.outturn,
+      grade: c.grade,
+      oldWh: olds.length ? [...new Set(olds.map((o) => short(o.wh)))].join(", ") : "—",
+      oldLoc: olds.length ? [...new Set(olds.map((o) => o.z || "—"))].join(", ") : "—",
+      newWh: short(c.site),
+      newLoc: c.stack,
+      bags: c.bags,
+      units: c.units,
+      change,
+    };
+  });
+  // Changes first (Moved / New), then unchanged; within, by new location.
+  const rank = (s?: string | number) => (s === "Moved" ? 0 : s === "New (not in XBS)" ? 1 : 2);
+  rows.sort((a, b) => rank(a.change) - rank(b.change) || String(a.newLoc).localeCompare(String(b.newLoc)) || String(a.outturn).localeCompare(String(b.outturn)));
+  const toEdit = rows.filter((r) => r.change !== "Unchanged").length;
+  return {
+    note: received.length
+      ? `${rows.length} lots received into new locations on ${input.stockTake}; ${toEdit} need an XBS location change. Hand this to the warehouse team to update the stock locations in XBS — the next XBS import confirms them.`
+      : "No receive-crew counts yet. This list applies to 100% (zero-out) counts, where coffee is re-stacked and XBS locations are updated from the new physical layout.",
+    tables: [{
+      columns: [
+        { key: "outturn", label: "Outturn" },
+        { key: "grade", label: "Grade" },
+        { key: "oldWh", label: "XBS warehouse" },
+        { key: "oldLoc", label: "XBS location (old)" },
+        { key: "newWh", label: "New warehouse" },
+        { key: "newLoc", label: "New location" },
+        { key: "bags", label: "Bags", kind: "int" },
+        { key: "units", label: "Units", kind: "int" },
+        { key: "change", label: "Change" },
+      ],
+      rows,
+      total: rows.length ? totalOf(rows, "Total", ["bags", "units"]) : undefined,
+    }],
+  };
+}
+
+/**
+ * 100% (zero-out) only: the stock-take result — the RECEIVE crew's physical count against XBS, by
+ * outturn across every location (the lot moved, so comparing at a stack is meaningless). The
+ * receiver's count is the system of record. Empty on monthly/ad-hoc counts.
+ */
+function recon100(input: ReportInput): ReportOut {
+  const received = currentCounts(input.counts).filter((c) => c.role === "receive" && !c.other);
+  const xbs = new Map<string, { u: number; kg: number; grade: string }>();
+  for (const l of allLines()) {
+    if (!l.o) continue;
+    const r = xbs.get(l.o) ?? { u: 0, kg: 0, grade: l.i };
+    r.u += l.u;
+    r.kg += l.kg;
+    xbs.set(l.o, r);
+  }
+  const rec = new Map<string, { u: number; kg: number; grade: string }>();
+  for (const c of received) {
+    const r = rec.get(c.outturn) ?? { u: 0, kg: 0, grade: c.grade };
+    r.u += c.units;
+    r.kg += c.kg;
+    rec.set(c.outturn, r);
+  }
+  const rows: (Row & { diff: number })[] = [...rec.keys()].map((o) => {
+    const r = rec.get(o)!;
+    const x = xbs.get(o);
+    return { outturn: o, grade: r.grade || x?.grade || "", xbsU: x?.u ?? 0, xbs: eq(x?.kg ?? 0), physU: r.u, phys: eq(r.kg), diff: eq(r.kg) - eq(x?.kg ?? 0) };
+  });
+  rows.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || String(a.outturn).localeCompare(String(b.outturn)));
+  const off = rows.filter((r) => Math.abs(r.diff) >= 0.5).length;
+  return {
+    note: received.length
+      ? `${rows.length} outturns received and reconciled against XBS by outturn (across all locations). ${off} differ by half a bag or more. The receiver's count is the physical system of record. Outturns XBS has that haven't been received yet aren't shown.`
+      : "No receive-crew counts yet. This is the 100% (zero-out) result: the receiver's physical count against XBS, by outturn.",
+    tables: [{
+      columns: [
+        { key: "outturn", label: "Outturn" },
+        { key: "grade", label: "Grade" },
+        { key: "xbsU", label: "XBS units", kind: "int" },
+        { key: "xbs", label: "XBS eq60", kind: "num1" },
+        { key: "physU", label: "Received units", kind: "int" },
+        { key: "phys", label: "Received eq60", kind: "num1" },
+        { key: "diff", label: "Difference eq60", kind: "num1" },
+      ],
+      rows,
+      total: rows.length ? totalOf(rows, "Total", ["xbsU", "xbs", "physU", "phys", "diff"]) : undefined,
+    }],
+  };
+}
+
+/**
+ * 100% (zero-out) only: the transit control — what the DISPATCH crew counted out at origin against
+ * what the RECEIVE crew counted in, by outturn. The receiver's count is taken as the truth; this
+ * only flags where fewer or more bags arrived than left. Empty on monthly/ad-hoc counts.
+ */
+function transit100(input: ReportInput): ReportOut {
+  const cur = currentCounts(input.counts).filter((c) => !c.other);
+  const disp = new Map<string, { u: number; grade: string }>();
+  const recv = new Map<string, { u: number; grade: string }>();
+  for (const c of cur) {
+    const m = c.role === "dispatch" ? disp : c.role === "receive" ? recv : null;
+    if (!m) continue;
+    const r = m.get(c.outturn) ?? { u: 0, grade: c.grade };
+    r.u += c.units;
+    m.set(c.outturn, r);
+  }
+  const outturns = new Set([...disp.keys(), ...recv.keys()]);
+  const rows: (Row & { gap: number })[] = [...outturns].map((o) => {
+    const d = disp.get(o);
+    const r = recv.get(o);
+    const dispU = d?.u ?? 0;
+    const recvU = r?.u ?? 0;
+    const gap = recvU - dispU;
+    const status = !d ? "No dispatch record" : !r ? "Not received yet" : gap === 0 ? "Match" : gap < 0 ? "Short in transit" : "Over in transit";
+    return { outturn: o, grade: r?.grade || d?.grade || "", dispU, recvU, gap, status };
+  });
+  rows.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap) || String(a.outturn).localeCompare(String(b.outturn)));
+  const gaps = rows.filter((r) => r.status === "Short in transit" || r.status === "Over in transit").length;
+  return {
+    note: disp.size || recv.size
+      ? `Dispatched (origin) vs received (destination) by outturn. The receiver's count is the physical truth — this only flags transit gaps. ${gaps} outturn${gaps === 1 ? "" : "s"} with a gap.`
+      : "No dispatch or receive counts yet. This is the 100% (zero-out) transit control: what left the origin against what the receiver counted in.",
+    tables: [{
+      columns: [
+        { key: "outturn", label: "Outturn" },
+        { key: "grade", label: "Grade" },
+        { key: "dispU", label: "Dispatched units", kind: "int" },
+        { key: "recvU", label: "Received units", kind: "int" },
+        { key: "gap", label: "Gap (received − dispatched)", kind: "int" },
+        { key: "status", label: "Status" },
+      ],
+      rows,
+      total: rows.length ? totalOf(rows, "Total", ["dispU", "recvU", "gap"]) : undefined,
+    }],
+  };
+}
+
 function warehouseSummary(): ReportOut {
   const rows: Row[] = [];
   for (const s of SITES) {
@@ -500,11 +698,15 @@ function signOffPack(input: ReportInput): ReportOut {
 export const REPORTS: { id: string; name: string; what: string; build: (i: ReportInput) => ReportOut }[] = [
   { id: "phys-wh", name: "Physical count by warehouse", what: "Lots, bags, pockets, units, kg and 60 kg equivalents counted, per warehouse", build: (i) => physicalBy(i, "site") },
   { id: "phys-grade", name: "Physical count by grade", what: "The same, per grade", build: (i) => physicalBy(i, "grade") },
+  { id: "phys-detail", name: "Physical count (detailed)", what: "Every counted lot: warehouse, location, outturn, grade, bags, pockets, units, kg and who counted it — the full physical count to download", build: physicalDetail },
   { id: "sys-wh", name: "System count by warehouse", what: "XBS stock per warehouse, Warehouse and Blocked for Processing", build: () => systemByWarehouse() },
   { id: "var-wh", name: "Variance by warehouse", what: "Physical − XBS in 60 kg equivalents and %, per warehouse", build: (i) => varianceBy(i, "site") },
   { id: "var-grade", name: "Variance by grade", what: "Physical − XBS in 60 kg equivalents and %, per grade", build: (i) => varianceBy(i, "grade") },
   { id: "var-outturn", name: "Variance by outturn", what: "Per outturn per warehouse, as on Finance's month-end summary", build: varianceByOutturn },
   { id: "locations", name: "Location summary", what: "Per stack: lots in XBS, lots and units counted, status", build: locationSummary },
+  { id: "loc-changes", name: "Location changes (100%)", what: "Per lot: new (counted) location vs where XBS has it — for the warehouse team to update XBS", build: locationChanges },
+  { id: "recon-100", name: "100% reconciliation (receiver vs XBS)", what: "The 100% result: the receiver's physical count against XBS, by outturn", build: recon100 },
+  { id: "transit-100", name: "Transit control (dispatch vs receive)", what: "What left the origin vs what the receiver counted in, by outturn — receiver's count wins", build: transit100 },
   { id: "wh-summary", name: "Warehouse summary", what: "XBS stock by warehouse and stock type", build: () => warehouseSummary() },
   { id: "imports", name: "Historical imports", what: "Every XBS upload with its checks", build: () => historicalImports() },
   { id: "exceptions", name: "Exception analytics", what: "Exceptions by root cause, department, owner and age", build: exceptionAnalytics },

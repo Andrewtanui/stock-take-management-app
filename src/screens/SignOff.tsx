@@ -22,7 +22,9 @@ export default function SignOff() {
   const mineNow = open.find((g) => g.gate === store.myGate);
   const first = !chain.some((g) => store.signatures[g.gate]);
   const openVar = store.variances.filter((v) => v.state === "open").length;
-  const waitingSheets = store.sheets.filter((s) => s.status !== "Approved").length;
+  // 100% (zero-out): dispatch sheets never go to approval (they're the origin handover record), so
+  // they must not block sign-off — only the receive crew's sheets need to be approved.
+  const waitingSheets = store.sheets.filter((s) => s.status !== "Approved" && s.role !== "dispatch").length;
   const blockers = [
     openVar > 0 && `${openVar} variances still need a decision`,
     waitingSheets > 0 && `${waitingSheets} count sheets aren't approved yet`,

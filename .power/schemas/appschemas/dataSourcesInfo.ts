@@ -59,6 +59,13 @@ export const dataSourcesInfo = {
       }
     }
   },
+  "roles": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "roleid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
   "stk_allocationruns": {
     "tableId": "",
     "version": "",
@@ -287,6 +294,13 @@ export const dataSourcesInfo = {
     "tableId": "",
     "version": "",
     "primaryKey": "stk_xbsstuffingid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "systemuserrolescollection": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "systemuserroleid",
     "dataSourceType": "Dataverse",
     "apis": {}
   },

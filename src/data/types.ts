@@ -42,7 +42,7 @@ export interface Site {
 }
 
 /** Who is using the app. Drives what they can change and which sign-off step is theirs. */
-export type Role = "Operations Admin" | "Warehouse Manager" | "Trading" | "Finance" | "IT Admin";
+export type Role = "Operations Admin" | "Warehouse Manager" | "Trading" | "Finance" | "Logistics" | "IT Admin";
 
 export type StockTakeType = "Monthly stock take" | "100% stock take" | "Ad hoc stock take";
 export type StockTakeStatus = "Count in progress" | "Reconciliation" | "Sign-off" | "Completed";
@@ -107,6 +107,8 @@ export interface CountRow {
   other: boolean;
   category?: string;
   reason?: string;
+  /** 100% (zero-out) only: the crew that made this count (Dispatch counts origin, Receive counts the new location). */
+  role?: "dispatch" | "receive";
   /** A blind recount line; it replaces earlier lines for the same lot. */
   recount: boolean;
   /** Count sheet the line belongs to (its name). */
@@ -137,6 +139,8 @@ export interface CountSheet {
   bags: number;
   submittedAt?: string;
   comment?: string;
+  /** 100% (zero-out) only: the crew. Dispatch sheets don't go to count approval — only Receive does. */
+  role?: "dispatch" | "receive";
 }
 
 /** Variance reasons agreed in the discovery session. */

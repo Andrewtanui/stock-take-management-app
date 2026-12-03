@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { bricByContract } from "../data/bric-contracts";
-import { can } from "../data/repository";
 import { useStore } from "../data/store";
 import { n } from "../ui/kit";
 
@@ -16,7 +15,7 @@ const SHOW = 15;
 export default function BricContracts() {
   const store = useStore();
   const [all, setAll] = useState(false);
-  const allowed = can(store.role, "Reconciling items");
+  const allowed = store.can("Reconciling items");
   const cutOff = store.kpiCountDate;
   const journal = store.contractJournal;
   const comtras = store.comtras;
@@ -31,7 +30,7 @@ export default function BricContracts() {
       </section>
     );
 
-  const r = bricByContract(comtras.lines, journal.lines, cutOff);
+  const r = bricByContract(comtras.lines, journal.lines, cutOff, new Set(store.baskets.map((b) => b.code)));
   const afloat = store.reconItems.filter((i) => i.kind === "Coffee afloat").reduce((s, i) => s + i.bags, 0);
   const rows = all ? r.contracts : r.contracts.slice(0, SHOW);
   const added = new Set(store.reconItems.map((i) => i.label));

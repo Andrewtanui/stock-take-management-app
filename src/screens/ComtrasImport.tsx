@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { CircleAlert, CircleCheck, CircleX, FileSpreadsheet, Upload } from "lucide-react";
-import { bricTotals, readP526, type ComtrasUpload } from "../data/comtras-parse";
+import { bricTotals, kenyaClassifier, readP526, type ComtrasUpload } from "../data/comtras-parse";
 import { useStore } from "../data/store";
 import { Chip, n } from "../ui/kit";
 
@@ -15,9 +15,10 @@ export default function ComtrasImport({ allowed }: { allowed: boolean }) {
   const st = store.stockTake;
   const loaded = store.comtras;
   const lines = loaded?.lines ?? upload?.lines ?? [];
-  const t = bricTotals(lines);
   const known = new Set(store.baskets.map((b) => b.code));
-  const kenya = lines.filter((l) => /kenya/i.test(l.origin) && l.lineType !== "Short");
+  const isKenya = kenyaClassifier(lines, known);
+  const t = bricTotals(lines, known);
+  const kenya = lines.filter((l) => isKenya(l) && l.lineType !== "Short");
   const unmapped = [...new Set(kenya.filter((l) => !known.has(l.quality)).map((l) => l.quality))];
   const unmappedBags = kenya.filter((l) => !known.has(l.quality)).reduce((s, l) => s + l.bags60, 0);
   const types = (k: string) => lines.filter((l) => l.lineType === k).length;

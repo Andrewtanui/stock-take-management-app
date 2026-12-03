@@ -128,6 +128,7 @@ const ALLOCATION: AllocationData = {
   lastAreas: {},
   rules: { homeArea: true, rotation: true, thirdPartyClearance: true },
   people: [...PROFILES.map((p) => ({ id: p.userId, name: p.name })), { id: "demo-Oscar N.", name: "Oscar N." }, { id: "demo-Pauline W.", name: "Pauline W." }],
+  pathBays: { IBR: new Set([2, 13]) },
 };
 let profileN = 0;
 let allocationN = 0;
@@ -288,6 +289,10 @@ const USERS: UserRow[] = [
   ...COUNTERS.map((c) => ({ name: c.name, email: `${c.name.split(" ")[0].toLowerCase()}@nkg.coffee`, role: "Counter" as const, sites: SITES.find((s) => s.code === c.site)!.short })),
 ];
 
+// The design preview has no sign-in, so it runs as a demo user holding every role — every screen is
+// fully usable. In the real (Dataverse) build the identity and roles come from the signed-in user.
+const DEMO_ME: MgmtData["me"] = { name: "Margaret Mburu", roles: ["Operations Admin", "Warehouse Manager", "Trading", "Finance", "Logistics", "IT Admin"] };
+
 const PACK_TYPES = [
   { id: "JUTE60", label: "60 kg jute bag", kg: 60, grades: "All except light coffee" },
   { id: "JUTE50", label: "50 kg jute bag", kg: 50, grades: "LIGHTS" },
@@ -384,9 +389,11 @@ export const mockSource: DataSource = {
         },
         stockTakes: [], sheets: [], allocation: { ...ALLOCATION, runs: [] }, variances: [], exceptions: [], changes: [], issues: [], audit: [],
         setup: true,
+        me: DEMO_ME,
       };
     return {
       ...demoCounts(),
+      me: DEMO_ME,
       reference: {
         today: TODAY,
         lines,
