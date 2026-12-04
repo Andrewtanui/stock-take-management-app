@@ -451,6 +451,8 @@ export async function autoDecide(
   allocation: AllocationData,
   /** Whether counting is finished — blind recounts are held until then when recountOnlyWhenReady is on. */
   countComplete = true,
+  /** XBS units per outturn, for the location-correction rule (A3). */
+  xbsByOutturn: Map<string, number> = new Map(),
 ): Promise<number> {
   if (!settings.on) return 0;
   type Row = { stk_varianceid: string; stk_name: string; stk_lotkey?: string; stk_state?: number; stk_suggestedcause?: number; stk_suggestionwhy?: string; stk_outturn?: string; stk_expectedunits?: number; stk_countedunits?: number; stk_expectedkg?: number; stk_countedkg?: number; _stk_site_value?: string; _stk_stack_value?: string; _stk_countline_value?: string; stk_decidedon?: string; _stk_decidedby_value?: string };
@@ -496,7 +498,7 @@ export async function autoDecide(
     expectedKg: r.stk_expectedkg ?? undefined,
     countedKg: r.stk_countedkg ?? undefined,
   }));
-  const plan = planAutoDecisions(vs, facts, thirdParty, settings, siteShort, moved, countComplete);
+  const plan = planAutoDecisions(vs, facts, thirdParty, settings, siteShort, moved, countComplete, xbsByOutturn);
   if (!plan.length) return 0;
 
   const now = new Date().toISOString();
@@ -898,7 +900,9 @@ export async function runLevel1(db: Level1Db, stockTakeId: string): Promise<Leve
   const allocation = await readAllocation(db, stockTakeId, settingRows, peopleRows, new Map(siteRows.map((r) => [r.stk_siteid, r.stk_code as SiteCode])));
   allocation.openRecounts = openRecountsOf(recountRows);
   const countComplete = countingComplete({ lines, stackRows, emptySites, thirdParty, countLines: countRows.length });
-  const decided = await autoDecide(db, ctx, facts, countRows, thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete);
+  const xbsByOutturn = new Map<string, number>();
+  for (const l of lines) if (l.o) xbsByOutturn.set(l.o.toUpperCase(), (xbsByOutturn.get(l.o.toUpperCase()) ?? 0) + l.u);
+  const decided = await autoDecide(db, ctx, facts, countRows, thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete, xbsByOutturn);
   // 2b. evidence on weight-loss exceptions, from the XBS transfer and ticket reports when loaded
   await addEvidence(db, ctx, sites);
 

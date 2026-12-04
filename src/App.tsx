@@ -102,7 +102,7 @@ export default function App() {
         { id: "stocktakes", label: "Stock takes", icon: ClipboardCheck },
         { id: "allocate", label: "Allocate counters", icon: Shuffle },
         { id: "import", label: "XBS import", icon: FileUp },
-        { id: "countimport", label: "Physical count import", icon: FileInput },
+        { id: "countimport", label: "Third-party import", icon: FileInput },
         { id: "checks", label: "Pre-count checks", icon: ListChecks },
         { id: "live", label: "Count day live", icon: Gauge },
         { id: "approvals", label: "Count approval", icon: ClipboardCheck, badge: pendingSheets },

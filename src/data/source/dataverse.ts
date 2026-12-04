@@ -110,7 +110,8 @@ import type {
   XbsImport,
   XbsLine,
 } from "../types";
-import type { AssistantAnswer, ContractJournal, DataSource, MgmtData, Signature, Signer, Today, XbsUploadToSave } from "./types";
+import type { AssistantAnswer, ContractJournal, DataSource, MgmtData, Signature, Signer, Today, TPExpectedLot, TPImportResult, XbsUploadToSave } from "./types";
+import type { TPCountUpload } from "../thirdparty-parse";
 import { assignmentFor, type Plan } from "../allocate";
 import { AUTO_DEFAULTS, priorityFor } from "../auto-decide";
 import { hasLayout, sectionList, sectionRows, sectionsWords } from "../../shared/sections";
@@ -646,8 +647,10 @@ async function load(): Promise<MgmtData> {
 
   // A failure here (say, a role without rights to decide variances) must not stop the Hub loading.
   const countComplete = countingComplete({ lines, stackRows: stackRows as unknown as StackRow[], emptySites, thirdParty, countLines: countRows.length });
+  const xbsByOutturn = new Map<string, number>();
+  for (const l of lines) if (l.o) xbsByOutturn.set(l.o.toUpperCase(), (xbsByOutturn.get(l.o.toUpperCase()) ?? 0) + l.u);
   if (runner.hubRuns)
-    await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete).catch((e: unknown) =>
+    await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete, xbsByOutturn).catch((e: unknown) =>
       console.warn("Automatic variance decisions skipped:", e),
     );
   // Evidence on weight-loss exceptions from the XBS transfer and ticket reports, when loaded.
@@ -2474,6 +2477,114 @@ async function importCounts(plan: CountImportPlan, file: string, onProgress?: (d
   });
 }
 
+/**
+ * Loads a third-party warehouse's own stamped stock-balance report (parsed from its PDF) as a
+ * submitted count: one "Whole site" stack under a CS-TP-<site> sheet, one line per lot, matched to
+ * the warehouse's XBS lots so Level 1 compares them. Idempotent (clientid "tp-<take>-<site>-<row>");
+ * an interrupted load finishes with the same file. AGL is refused — it is counted in the app.
+ */
+async function importThirdPartyCount(upload: TPCountUpload): Promise<TPImportResult> {
+  const { take, siteRows, lots } = await countImportInputs();
+  if (label(Stk_stocktakesstk_status, take.stk_status) !== "Count in progress") throw new Error(`${take.stk_name} isn't in Count in progress; a count can't be loaded into it.`);
+  const site = upload.warehouse as SiteCode;
+  if (site === "AGL") throw new Error("AGL is counted in the app, not loaded from a report.");
+  const siteRow = siteRows.find((r) => r.stk_code === site);
+  if (!siteRow) throw new Error(`There is no ${site} warehouse in this stock take.`);
+  if (!siteRow.stk_isthirdparty) throw new Error(`${site} isn't a third-party warehouse.`);
+  const st = ids.stockTakeId;
+  const packs = (await all((o) => Stk_packtypesService.getAll(o), { select: ["stk_packtypeid", "stk_kgperbag"] as never }, "read packing types")) as unknown as { stk_packtypeid: string; stk_kgperbag?: number }[];
+  const pack60 = packs.find((p) => Number(p.stk_kgperbag) === 60)?.stk_packtypeid;
+  const up = (s: string) => s.trim().toUpperCase();
+  const atSite = lots.filter((l) => l.site === site);
+  const now = take.stk_countdate ? `${take.stk_countdate}T12:00:00Z` : new Date().toISOString();
+  const tag = `tp-${st.slice(0, 8)}-${site}-`;
+
+  // Match each report line to the warehouse's XBS lot (outturn + grade, else outturn); the report
+  // carries no per-line kilos, so the XBS weight is used (an unmatched lot keeps its own estimate).
+  const matched = upload.lines.map((l, i) => {
+    const o = up(l.outturn), g = up(l.grade);
+    const cand = atSite.filter((x) => up(x.outturn) === o);
+    const lot = cand.find((x) => up(x.grade) === g) ?? cand[0];
+    return { l, i, lot, kg: lot ? lot.kg : Math.round((l.bags * 60 + l.pocketKg) * 100) / 100 };
+  });
+  const haveLine = new Set(((await all((o) => Stk_countlinesService.getAll(o), { select: ["stk_clientid"] as never, filter: `startswith(stk_clientid,'${tag}')` }, "check for an earlier load")) as unknown as { stk_clientid?: string }[]).map((r) => r.stk_clientid));
+  const todo = matched.filter((m) => !haveLine.has(`${tag}${m.i}`));
+
+  const sheetName = `CS-TP-${site}`;
+  const sheetFields = {
+    stk_name: sheetName,
+    stk_status: code(Stk_countsheetsstk_status, "Submitted"),
+    stk_submittedon: now,
+    stk_linecount: upload.lines.length,
+    stk_bags: upload.lines.reduce((a, l) => a + l.bags, 0),
+    stk_countercomment: `Loaded from the stamped ${upload.warehouseName} stock-balance report (${upload.file}).`.slice(0, 2000),
+  };
+  const sheetRow = ((await all((o) => Stk_countsheetsService.getAll(o), { select: ["stk_countsheetid", "stk_name"] as never, filter: `_stk_stocktake_value eq ${st}` }, "read the count sheets")) as unknown as { stk_countsheetid: string; stk_name: string }[]).find((r) => r.stk_name === sheetName);
+  let sheetId: string;
+  if (sheetRow) {
+    unwrap(await Stk_countsheetsService.update(sheetRow.stk_countsheetid, sheetFields as never), `update ${sheetName}`);
+    sheetId = sheetRow.stk_countsheetid;
+  } else {
+    sheetId = (unwrap(await Stk_countsheetsService.create({ ...sheetFields, statecode: 0, "stk_stocktake@odata.bind": bind("stk_stocktakes", st), "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid) } as never), `save ${sheetName}`) as unknown as { stk_countsheetid: string }).stk_countsheetid;
+  }
+
+  const stackRow = ((await all((o) => Stk_stacksService.getAll(o), { select: ["stk_stackid", "stk_name", "_stk_site_value"] as never, filter: `_stk_stocktake_value eq ${st}` }, "read the stacks")) as unknown as { stk_stackid: string; stk_name: string; _stk_site_value?: string }[]).find((r) => r.stk_name === "Whole site" && r._stk_site_value === siteRow.stk_siteid);
+  const stackId = stackRow
+    ? stackRow.stk_stackid
+    : (unwrap(await Stk_stacksService.create({ stk_name: "Whole site", statecode: 0, stk_status: code(Stk_stacksstk_status, "Submitted"), stk_submittedon: now, "stk_submittedby@odata.bind": bind("systemusers", ids.me), stk_sitefinished: true, stk_landmark: `Loaded from the stamped ${site} report.`.slice(0, 200), "stk_stocktake@odata.bind": bind("stk_stocktakes", st), "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid), "stk_countsheet@odata.bind": bind("stk_countsheets", sheetId) } as never), `save stack`) as unknown as { stk_stackid: string }).stk_stackid;
+
+  let created = 0;
+  for (const m of todo) {
+    const l = m.l;
+    const res = await Stk_countlinesService.create({
+      stk_name: `${l.outturn} @ Whole site`.slice(0, 60),
+      statecode: 0,
+      stk_clientid: `${tag}${m.i}`,
+      stk_outturn: l.outturn,
+      stk_batch: m.lot?.batch ?? `FOUND:${l.outturn}`,
+      stk_grade: l.grade.slice(0, 30),
+      stk_category: code(Stk_countlinesstk_category, m.lot?.bfp ? "Processing stock" : "Current stock"),
+      stk_bags: l.bags,
+      stk_pocketbags: l.pocketBags,
+      stk_pocketkg: Math.round(l.pocketKg * 100) / 100,
+      stk_units: l.units,
+      stk_kg: Math.round(m.kg * 100) / 100,
+      stk_bags60: Math.round((m.kg / 60) * 100) / 100,
+      stk_isfound: !m.lot,
+      ...(m.lot ? {} : { stk_reason: code(Stk_countlinesstk_reason, "Bags moved here, not yet received in XBS") }),
+      stk_isother: false,
+      stk_isblind: false,
+      stk_countedon: now,
+      stk_note: `Loaded from the stamped ${site} report${l.mark ? ` (mark ${l.mark})` : ""}.`.slice(0, 2000),
+      "stk_countsheet@odata.bind": bind("stk_countsheets", sheetId),
+      "stk_stack@odata.bind": bind("stk_stacks", stackId),
+      "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid),
+      ...(pack60 ? { "stk_packtype@odata.bind": bind("stk_packtypes", pack60) } : {}),
+      ...(m.lot ? { "stk_xbsline@odata.bind": bind("stk_xbslines", m.lot.id) } : {}),
+    } as never);
+    if (!res.success && !isDuplicateKey(res.error)) unwrap(res, `save ${l.outturn}`);
+    else if (res.success) created++;
+  }
+  return { warehouse: site, created, lots: upload.lines.length, notInXbs: matched.filter((m) => !m.lot).map((m) => m.l.outturn) };
+}
+
+/** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
+async function thirdPartyExpected(site: SiteCode): Promise<TPExpectedLot[]> {
+  const { take, siteRows } = await countImportInputs();
+  const siteRow = siteRows.find((r) => r.stk_code === site);
+  if (!siteRow || !siteRow.stk_isthirdparty || site === "AGL") return [];
+  const xbs = (await all(
+    (o) => Stk_xbslinesService.getAll(o),
+    { select: ["stk_outturn", "stk_grade", "stk_bags", "stk_units", "stk_pocketkg", "stk_kg", "stk_stocktype"] as never, filter: `_stk_import_value eq ${take._stk_import_value} and _stk_site_value eq ${siteRow.stk_siteid}`, orderBy: ["stk_rownumber asc"] },
+    "read the warehouse's XBS lots",
+  )) as unknown as { stk_outturn?: string; stk_grade?: string; stk_bags?: number; stk_units?: number; stk_pocketkg?: number; stk_kg?: number; stk_stocktype?: number }[];
+  return xbs.map((l) => {
+    const bags = l.stk_bags ?? 0;
+    const units = l.stk_units ?? bags;
+    return { outturn: l.stk_outturn ?? "", grade: l.stk_grade ?? "", bags, pocketBags: Math.max(0, units - bags), pocketKg: Number(l.stk_pocketkg ?? 0), units, kg: Number(l.stk_kg ?? 0), bfp: label(Stk_xbslinesstk_stocktype, l.stk_stocktype) === "Blocked for processing" };
+  });
+}
+
 /** Day settings (AfloatAgeingDays "30,60", ThirdPartyAgeingDays, ThirdPartyAgeDays): ascending whole days; anything else -> the default. */
 const ageingDays = (v?: string) => {
   const d = (v ?? "").split(/[,; ]+/).map(Number).filter((x) => Number.isInteger(x) && x > 0);
@@ -2889,6 +3000,8 @@ const writable: DataSource = {
   importDirectLots,
   planCounts,
   importCounts,
+  importThirdPartyCount,
+  thirdPartyExpected,
   planRecounts,
   importRecounts,
   addReconItem,

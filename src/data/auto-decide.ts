@@ -8,6 +8,9 @@
 //        (or netting by weight, within AutoUnitOnlyKg or 1%, when the units differ: bagged differently)
 //   A2 same lot, an over at a zone XBS doesn't list paired one-to-one by weight with a short of that lot
 //        at another zone -> both accepted as moved, even when the whole outturn doesn't net (zone mislabel)
+//   A3 an over at a zone XBS doesn't list whose outturn's WHOLE counted total is within what XBS holds
+//        (no drafted short to pair — a blocked-for-processing line, or an uncounted XBS zone) -> accepted
+//        as a location correction (net 0, not a surplus); a genuine excess (counted > XBS) stays
 //   B  bag count matches XBS, weight off by less than the weight-loss threshold
 //        -> accepted: pocket / unit difference
 //   C  bag count matches, weight under by the threshold or more -> weight-loss exception
@@ -120,6 +123,8 @@ export function planAutoDecisions(
   /** Whether counting is finished (every Ibero stack submitted, every third-party site closed). When
    * false and recountOnlyWhenReady is on, blind recounts are held for the supervisor instead. */
   countComplete = true,
+  /** XBS units per outturn across the whole import, for the location-correction rule (A3). */
+  xbsByOutturn: Map<string, number> = new Map(),
 ): AutoAction[] {
   if (!s.on) return [];
   const out: AutoAction[] = [];
@@ -129,6 +134,9 @@ export function planAutoDecisions(
     done.add(a.id);
   };
   const fresh = variances.filter((v) => v.state === "open" && !v.decided);
+  // Physical units counted per outturn (any location), for the location-correction rule.
+  const countedByOutturn = new Map<string, number>();
+  for (const c of counts) if (!c.other) countedByOutturn.set(c.outturn.toUpperCase(), (countedByOutturn.get(c.outturn.toUpperCase()) ?? 0) + c.units);
 
   // N: a third-party site not counted on purpose: its lots go to the reconciliation, not to a recount.
   for (const v of fresh)
@@ -195,6 +203,21 @@ export function planAutoDecisions(
       add({ id: over.id, act: "accept", cause: "Split lot", rule: "Moved within the warehouse", why });
       add({ id: best.id, act: "accept", cause: "Split lot", rule: "Moved within the warehouse", why });
     }
+  }
+
+  // A3: location correction at the outturn level, for an over A2 couldn't pair (no drafted short —
+  // a blocked-for-processing XBS line, or an XBS zone that wasn't counted). A "+N at a zone XBS doesn't
+  // list" whose outturn's WHOLE counted total is within what XBS holds is the same lot at a different
+  // location, net 0 — NOT a surplus. Only a genuine excess (counted total > XBS total, e.g. KCS8008
+  // counted 389 vs XBS 1) stays a real positive variance.
+  for (const v of fresh) {
+    if (done.has(v.id) || v.expectedUnits !== 0 || v.countedUnits <= 0) continue;
+    const o = v.outturn.toUpperCase();
+    const xbsTot = xbsByOutturn.get(o) ?? 0;
+    const countedTot = countedByOutturn.get(o) ?? 0;
+    if (xbsTot <= 0 || countedTot > xbsTot) continue; // not in XBS, or a genuine over-count: leave it
+    add({ id: v.id, act: "accept", cause: "Split lot", rule: "Location correction",
+      why: `Decided automatically (location correction): ${signed(v.countedUnits)} units at a zone XBS doesn't list, but ${o} is in XBS and its whole counted total (${n(countedTot)}) is within the ${n(xbsTot)} units XBS holds — the same lot at a different location, not a surplus. Correct the location in XBS.` });
   }
 
   // W: counted under a mistyped lot number. Before the per-lot rules, so the short side isn't recounted.

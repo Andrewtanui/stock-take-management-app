@@ -28,7 +28,20 @@ import type { SiteCode, Variance, XbsLine } from "./types";
 /** Bags at or above which a blocked lot not found is a data correction, not short weight. */
 export const LARGE = 5;
 
-export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Sale not delivered" | "Data correction" | "Short weights" | "Counted, not in XBS" | "Count error";
+export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Sale not delivered" | "Moved / booked elsewhere" | "Processing / posting timing" | "Unposted receipt" | "Weight loss claim" | "Data correction" | "Short weights" | "Counted, not in XBS" | "Count error";
+
+// Respect the Level 1 decision: a lot whose net variance already carries one of these settled causes
+// is explained, so it is filed under its own line, never the unexplained "count error" catch-all.
+// A cause not listed here (and "Not yet known" / no cause) falls through to the data-driven rules.
+const CAUSE_BUCKET: Record<string, CountItemKind> = {
+  "Split lot": "Moved / booked elsewhere",
+  "Unposted gate-out": "Moved / booked elsewhere",
+  "Posting timing / late posting": "Processing / posting timing",
+  "Unposted receipt": "Unposted receipt",
+  "Weight loss: claim from warehouse": "Weight loss claim",
+  "Duplicate entry": "Counted, not in XBS",
+  "Partial delivery: rest still at third party": "Third party not counted",
+};
 
 export interface CountItem {
   kind: CountItemKind;
@@ -70,6 +83,8 @@ interface Lot {
   countedKg: number;
   /** At a third-party site not counted on purpose. */
   notCounted?: boolean;
+  /** Settled Level 1 cause -> absolute kg behind it, so the dominant cause can be picked. */
+  causeKg: Map<string, number>;
 }
 
 /**
@@ -91,10 +106,11 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
   for (const v of variances) {
     const ls = linesOf(v);
     const k = key(v.site, v.outturn, v.grade);
-    const lot = lots.get(k) ?? { site: v.site, outturn: v.outturn, grade: gradeOf(v.grade), batch: ls[0]?.b ?? v.batch, expectedKg: 0, countedKg: 0 };
+    const lot = lots.get(k) ?? { site: v.site, outturn: v.outturn, grade: gradeOf(v.grade), batch: ls[0]?.b ?? v.batch, expectedKg: 0, countedKg: 0, causeKg: new Map<string, number>() };
     lot.expectedKg += v.expectedKg ?? v.expected * 60;
     lot.countedKg += v.countedKg ?? v.counted * 60;
     if (v.cause === "Third party not counted") lot.notCounted = true;
+    if (v.cause) lot.causeKg.set(v.cause, (lot.causeKg.get(v.cause) ?? 0) + Math.abs((v.expectedKg ?? v.expected * 60) - (v.countedKg ?? v.counted * 60)));
     lots.set(k, lot);
   }
   // The latest auction sale in the snapshot (newest crop year, highest sale): its lots are the ones
@@ -131,6 +147,13 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
       add("Third party not counted", v, bags, batch);
       continue;
     }
+    // Already explained at Level 1: file the lot under its settled cause, not the count-error catch-all.
+    const dominant = [...v.causeKg].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const mapped = dominant ? CAUSE_BUCKET[dominant] : undefined;
+    if (mapped) {
+      add(mapped, v, bags, batch);
+      continue;
+    }
     if (!ls.length || v.expectedKg <= 0) add(otherGrade ? "Count error" : "Counted, not in XBS", v, bags, v.batch);
     // A direct-sale lot that arrived days ago was not there to count: that beats a grade mix-up.
     else if (notFound && tp && sale?.startsWith("DS") && recent) add("Direct sale not counted", v, bags, batch);
@@ -140,7 +163,7 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
     else add("Count error", v, bags, batch);
   }
 
-  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Sale not delivered", "Data correction", "Short weights", "Counted, not in XBS", "Count error"];
+  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Sale not delivered", "Moved / booked elsewhere", "Processing / posting timing", "Unposted receipt", "Weight loss claim", "Data correction", "Short weights", "Counted, not in XBS", "Count error"];
   return ORDER.flatMap((kind) => {
     const g = groups.get(kind);
     if (!g || Math.abs(g.bags) < 0.01) return [];
@@ -152,6 +175,14 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
         ? `Direct-sale lots not counted, received after the count (${where})`
         : kind === "Sale not delivered"
           ? `Sale ${g.sale} not delivered (${where})`
+          : kind === "Moved / booked elsewhere"
+            ? `Moved / booked elsewhere (${where})`
+          : kind === "Processing / posting timing"
+            ? `In processing / posting timing (${where})`
+          : kind === "Unposted receipt"
+            ? `Unposted receipts — on floor, not yet in XBS (${where})`
+          : kind === "Weight loss claim"
+            ? `Weight-loss claims (${where})`
           : kind === "Data correction"
             ? `XBS data correction: ${g.lots.map((l) => l.outturn).join(", ")}`
             : kind === "Short weights"

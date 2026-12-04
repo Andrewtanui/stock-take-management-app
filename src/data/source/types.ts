@@ -12,6 +12,32 @@ import type { ContractLine, ContractUpload } from "../contracts-parse";
 import type { ShipmentLine, ShipmentUpload } from "../shipments-parse";
 import type { SubProductRegister, SubProductRow, SubProductUpload } from "../subproducts-parse";
 import type { XbsStuffing, XbsStuffingUpload } from "../xbs-shipped-parse";
+import type { TPCountUpload } from "../thirdparty-parse";
+
+/** An XBS lot a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
+export interface TPExpectedLot {
+  outturn: string;
+  grade: string;
+  bags: number;
+  pocketBags: number;
+  pocketKg: number;
+  units: number;
+  kg: number;
+  /** Blocked for processing. */
+  bfp: boolean;
+}
+
+/** The result of loading a third-party warehouse's stamped report. */
+export interface TPImportResult {
+  /** Site code the report was loaded against. */
+  warehouse: string;
+  /** Count lines written this run (an already-loaded report writes 0). */
+  created: number;
+  /** Total lots in the report. */
+  lots: number;
+  /** Outturns the report has that XBS doesn't list at this warehouse (loaded as found stock). */
+  notInXbs: string[];
+}
 import type { DirectLot, DirectUpload } from "../direct-parse";
 import type { AllocRules, Plan } from "../allocate";
 import type { CountImportPlan, CountPreview, ImportOptions } from "../count-import";
@@ -236,6 +262,10 @@ export interface DataSource {
   planCounts?(csvText: string, opt: ImportOptions): Promise<CountPreview>;
   /** Loads a planned count into the active stock take (Count in progress only; an interrupted load finishes). */
   importCounts?(plan: CountImportPlan, file: string, onProgress?: (done: number, total: number) => void): Promise<void>;
+  /** Loads a third-party warehouse's stamped stock-balance report (parsed from its PDF) as a submitted count. */
+  importThirdPartyCount?(upload: TPCountUpload): Promise<TPImportResult>;
+  /** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
+  thirdPartyExpected?(site: SiteCode): Promise<TPExpectedLot[]>;
   /** Stores Trading's direct purchase lots for the active stock take (locked: once per stock take). */
   importDirectLots?(upload: DirectUpload, onProgress?: (done: number, total: number) => void): Promise<void>;
   decideSheet(id: string, status: SheetStatus, comment: string): Promise<void>;

@@ -15,7 +15,8 @@ import type { XbsStuffingUpload } from "./xbs-shipped-parse";
 import type { SubProductUpload } from "./subproducts-parse";
 import type { CountImportPlan, CountPreview, ImportOptions } from "./count-import";
 import type { DirectUpload } from "./direct-parse";
-import type { ComtrasPosition, ContractJournal, DirectLots, ShipmentTracker, SubProductSet, XbsStuffingSet } from "./source/types";
+import type { ComtrasPosition, ContractJournal, DirectLots, ShipmentTracker, SubProductSet, TPExpectedLot, TPImportResult, XbsStuffingSet } from "./source/types";
+import type { TPCountUpload } from "./thirdparty-parse";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { governanceKpis, type GovernanceData } from "./governance";
 import { GATES, SITES, addImport, canAny, chainFor, openGates, primaryRole, type Gate, basketMap, setComtrasPosition, setReference } from "./repository";
@@ -682,6 +683,35 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
           flash(`Couldn't load the count. ${e instanceof Error ? e.message : ""}`.trim());
           return false;
         });
+    },
+    /** Loads a third-party warehouse's stamped report (parsed from its PDF) as a submitted count, then reloads. */
+    importThirdPartyCount(upload: TPCountUpload): Promise<TPImportResult | undefined> {
+      if (!source.importThirdPartyCount) {
+        flash("Third-party reports are loaded into Dataverse; this preview has nowhere to keep them.");
+        return Promise.resolve(undefined);
+      }
+      return source
+        .importThirdPartyCount(upload)
+        .then((r) => {
+          log("Third-party count", upload.file, `Loaded ${r.created} lines for ${r.warehouse} (${upload.lines.length} lots)`);
+          flash(`${r.warehouse} loaded: ${r.created} count lines. Level 1 is running on it.`);
+          window.setTimeout(reload, 1200);
+          return r;
+        })
+        .catch((e: unknown) => {
+          console.error(e);
+          flash(`Couldn't load the report. ${e instanceof Error ? e.message : ""}`.trim());
+          return undefined;
+        });
+    },
+    /** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
+    thirdPartyExpected(site: SiteCode): Promise<TPExpectedLot[]> {
+      if (!source.thirdPartyExpected) return Promise.resolve([]);
+      return source.thirdPartyExpected(site).catch((e: unknown) => {
+        console.error(e);
+        flash(`Couldn't read ${site}'s lots. ${e instanceof Error ? e.message : ""}`.trim());
+        return [];
+      });
     },
     /** Reads the returned blind recount sheet against the active stock take's recounts (nothing written). */
     planRecounts(rows: RecountSheetRow[]): Promise<RecountPlan | undefined> {
