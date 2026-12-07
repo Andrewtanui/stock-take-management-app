@@ -3,6 +3,7 @@ import { Download, FileBarChart } from "lucide-react";
 import { exportReport } from "../data/excel";
 import { REPORTS, type Col, type ReportInput, type ReportOut, type Row } from "../data/reports";
 import { useStore } from "../data/store";
+import type { XbsLine } from "../data/types";
 import { Dialog, PageHead, n } from "../ui/kit";
 
 export default function Reports() {
@@ -62,9 +63,54 @@ export default function Reports() {
   );
 }
 
+/** XBS-line export columns, for a single import's download (its two reports). */
+const XBS_COLS: Col[] = [
+  { key: "wh", label: "Warehouse", kind: "text" },
+  { key: "zone", label: "Location", kind: "text" },
+  { key: "batch", label: "Batch", kind: "text" },
+  { key: "outturn", label: "Outturn", kind: "text" },
+  { key: "grade", label: "Grade", kind: "text" },
+  { key: "basket", label: "Basket", kind: "text" },
+  { key: "bags", label: "Bags", kind: "int" },
+  { key: "pocketkg", label: "Pocket kg", kind: "num1" },
+  { key: "units", label: "Units", kind: "int" },
+  { key: "kg", label: "Kg", kind: "num1" },
+  { key: "days", label: "Days in stock", kind: "int" },
+];
+const xbsRow = (l: XbsLine): Row => ({ wh: l.wh, zone: l.z ?? "", batch: l.b, outturn: l.o, grade: l.i, basket: l.bc ?? "", bags: l.bg, pocketkg: l.pk, units: l.u, kg: l.kg, days: l.d ?? "" });
+
 function Preview({ id, input, onClose, onDownload, busy }: { id: string; input: ReportInput; onClose: () => void; onDownload: () => void; busy: boolean }) {
+  const store = useStore();
   const report = REPORTS.find((r) => r.id === id)!;
   const out: ReportOut = useMemo(() => report.build(input), [report]);
+  const isImports = id === "imports";
+  const [busyRow, setBusyRow] = useState<string | null>(null);
+  const stockTake = store.stockTakes[0]?.title ?? "Stock take";
+
+  // Per-import download: fetch that upload's XBS lines and write its two reports (Warehouse + Blocked).
+  const downloadImport = async (importName: string) => {
+    setBusyRow(importName);
+    try {
+      const lines = await store.loadImportLines(importName);
+      if (!lines.length) {
+        store.flash(`No stored lines for ${importName}.`);
+        return;
+      }
+      await exportReport(`XBS import ${importName}`, stockTake, {
+        note: `XBS upload ${importName}, as loaded. Warehouse and Blocked for Processing stock on their own sheets.`,
+        tables: [
+          { title: "Warehouse", columns: XBS_COLS, rows: lines.filter((l) => l.t === "W").map(xbsRow) },
+          { title: "Blocked for Processing", columns: XBS_COLS, rows: lines.filter((l) => l.t === "B").map(xbsRow) },
+        ],
+      });
+      store.flash(`${importName} downloaded as Excel.`);
+    } catch (e) {
+      store.flash(`Couldn't download ${importName}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusyRow(null);
+    }
+  };
+
   return (
     <Dialog title={report.name} onClose={onClose} wide>
       {out.note && <p className="muted small">{out.note}</p>}
@@ -81,6 +127,7 @@ function Preview({ id, input, onClose, onDownload, busy }: { id: string; input: 
                         {c.label}
                       </th>
                     ))}
+                    {isImports && <th className="num">Download</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -89,6 +136,13 @@ function Preview({ id, input, onClose, onDownload, busy }: { id: string; input: 
                       {t.columns.map((c) => (
                         <Cell key={c.key} col={c} row={r} />
                       ))}
+                      {isImports && (
+                        <td className="num">
+                          <button className="btn btn-sm" disabled={busyRow === String(r.id)} onClick={() => downloadImport(String(r.id))}>
+                            <Download size={14} aria-hidden /> {busyRow === String(r.id) ? "Preparing…" : "Excel"}
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {t.total && (
@@ -96,6 +150,7 @@ function Preview({ id, input, onClose, onDownload, busy }: { id: string; input: 
                       {t.columns.map((c) => (
                         <Cell key={c.key} col={c} row={t.total!} />
                       ))}
+                      {isImports && <td />}
                     </tr>
                   )}
                 </tbody>

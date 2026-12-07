@@ -53,8 +53,60 @@ export default function XbsCorrections() {
       (e) => store.flash(`Couldn't create the Excel file: ${e instanceof Error ? e.message : String(e)}`),
     );
 
+  const reported = store.issues.filter((i) => i.lot && !i.addedToCount);
+  const canAdd = store.can("Approve or reject count sheets");
+
   return (
     <section className="panel">
+      {reported.length > 0 && (
+        <div style={{ marginBottom: "1.25rem" }}>
+          <h2 className="h3">Lots reported not on the list ({reported.length})</h2>
+          <p className="muted small">
+            Counters found these at the floor, but XBS doesn't list them. Sort each one (correct XBS, or confirm it's real), then <strong>Add to count</strong> so it joins the physical count. Until then it just sits here.
+          </p>
+          <div className="table-wrap">
+            <table className="table table-tight">
+              <thead>
+                <tr>
+                  <th>Lot</th>
+                  <th>Where</th>
+                  <th className="num">Bags</th>
+                  <th>Reported by</th>
+                  <th aria-hidden />
+                </tr>
+              </thead>
+              <tbody>
+                {reported.map((i) => (
+                  <tr key={i.id}>
+                    <td>
+                      <Code>{i.lot!.outturn}</Code> <span className="muted small">{i.lot!.grade}</span>
+                    </td>
+                    <td>
+                      {site(i.site)?.short ?? i.site}
+                      {i.lot!.location ? <div className="muted small">{i.lot!.location}</div> : null}
+                    </td>
+                    <td className="num">
+                      {n(i.lot!.bags)}
+                      {i.lot!.pocketKg ? ` +${n(i.lot!.pocketKg, 1)} kg` : ""}
+                    </td>
+                    <td className="muted small">
+                      {i.by}
+                      {i.ref ? ` · ${i.ref}` : ""}
+                    </td>
+                    <td className="num">
+                      {canAdd && (
+                        <button className="btn btn-sm btn-primary" onClick={() => store.addLotToCount(i)}>
+                          Add to count
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
       <div className="row-between">
         <h2 className="h3">XBS correction batch</h2>
         <button className="btn btn-sm" disabled={!rows.length} onClick={download}>

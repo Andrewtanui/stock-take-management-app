@@ -28,6 +28,13 @@ type Cell = string | number | boolean | Date | null;
 const text = (c: Cell | undefined) => (c == null ? "" : c instanceof Date ? c.toISOString() : String(c)).trim();
 const num = (c: Cell | undefined) => (typeof c === "number" ? c : Number(text(c).replace(/,/g, "")) || 0);
 
+/** Comtras origin codes (Nov 2026 export has codes, not names). Confirmed with Trading 7 Dec 2026. */
+const ORIGIN_NAMES: Record<string, string> = { "1430": "Arabica Kenya", "1390": "Arabica Ethiopia", "1391": "Arabica Ethiopia" };
+/** Resolve the Origin cell to a name: keep a name as-is (older export), map a known code, else keep the code. */
+const resolveOrigin = (raw: string) => (/[a-z]/i.test(raw) ? raw : ORIGIN_NAMES[raw] ?? raw);
+/** Arabica Kenya only — by name (older export) or by code 1430 (so data loaded before the re-import still reads). */
+const isKenyaOrigin = (o: string) => /kenya/i.test(o) || o.trim() === "1430";
+
 /** One sheet's rows -> P526 lines, or null if the sheet isn't a P526 contract list. */
 export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
   const at = rows.findIndex((r) => r?.some((c) => text(c) === "QualCode") && r.some((c) => text(c) === "LineText"));
@@ -45,10 +52,15 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
   for (const r of rows.slice(at + 1)) {
     const t = text(r?.[type]);
     if (t !== "Inventory" && t !== "Longs" && t !== "Short") continue;
+    // Skip Comtras rollup / subtotal rows: the export repeats every line (and group totals) as a
+    // Ctr.No. = 9999999 / Origin = 0 row, which would double-count and inflate the totals.
+    const c = text(r[ctr]);
+    const originRaw = origin >= 0 ? text(r[origin]) : "";
+    if (c === "9999999" || originRaw === "0") continue;
     out.push({
-      contract: text(r[ctr]),
+      contract: c,
       lineType: t,
-      origin: text(r[origin]),
+      origin: resolveOrigin(originRaw),
       quality: text(r[qual]),
       bags60: bags60 >= 0 ? num(r[bags60]) : num(r[kgs]) / 60,
       kg: num(r[kgs]),
@@ -59,19 +71,14 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
 }
 
 /**
- * Classifies a P526 line as Arabica Kenya, robust to the two export formats:
- *  - older export: origin is the name "Arabica Kenya" -> matched by name;
- *  - Nov 2026 export: origin is a numeric code with no name -> a code is Kenya when ANY of its lines
- *    carries a quality that is a Kenya basket, so every line of that code counts (including the
- *    primary quality codes 10027 / 10057 that the secondary-basket mapping doesn't list);
- *  - already-loaded lines whose origin was dropped by the old parser fall back to the quality being
- *    a Kenya basket (undercounts the primary-only codes until the P526 is re-imported).
- * `kenyaCodes` = the loaded basket mapping's secondary codes.
+ * Classifies a P526 line as **Arabica Kenya** — strictly by origin (name "Arabica Kenya", or code 1430
+ * for data loaded before the re-import). Other origins (Arabica Ethiopia = 1390/1391, etc.) are NOT
+ * Kenya. The old quality-code fallback was dropped: Ethiopian lots share the same basket codes, so it
+ * swept them into Kenya and overstated the BRIC (Nov 2026: longs read 23,102 vs the true ~5,522).
+ * `kenyaCodes` is kept for call-site compatibility but no longer used.
  */
-export function kenyaClassifier(lines: ComtrasLine[], kenyaCodes?: Set<string>): (l: ComtrasLine) => boolean {
-  const kenyaOrigins = new Set<string>();
-  if (kenyaCodes) for (const l of lines) if (l.origin && !/kenya/i.test(l.origin) && kenyaCodes.has(l.quality)) kenyaOrigins.add(l.origin);
-  return (l) => /kenya/i.test(l.origin) || kenyaOrigins.has(l.origin) || (!!kenyaCodes && kenyaCodes.has(l.quality));
+export function kenyaClassifier(_lines: ComtrasLine[], _kenyaCodes?: Set<string>): (l: ComtrasLine) => boolean {
+  return (l) => isKenyaOrigin(l.origin);
 }
 
 /** Finance's BRIC total and what goes into it. Pass the basket codes so a numeric-origin P526 reads. */

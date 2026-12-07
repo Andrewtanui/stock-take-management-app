@@ -7,7 +7,7 @@
 import type { TransferUpload } from "./transfers-parse";
 import type { RecountPlan, RecountSheetRow } from "./recount-import";
 import type { TransferReport } from "./source/types";
-import type { ReconItem, ThreadComment } from "./types";
+import type { ReconItem, ThreadComment, XbsLine } from "./types";
 import type { ComtrasUpload } from "./comtras-parse";
 import type { ContractUpload } from "./contracts-parse";
 import type { ShipmentUpload } from "./shipments-parse";
@@ -306,6 +306,8 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     flash,
     /** A counter's photo (Dataverse Note), loaded when someone opens it. */
     photo: (id: string) => source.photo(id),
+    /** XBS lines of any import (by name), for the weekly forecast's opening/book comparison. */
+    loadImportLines: (name: string) => (source.importLines ? source.importLines(name) : Promise.resolve([] as XbsLine[])),
 
     createStockTake(st: StockTake) {
       setStockTakes((xs) => [st, ...xs]);
@@ -702,6 +704,24 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
           console.error(e);
           flash(`Couldn't load the report. ${e instanceof Error ? e.message : ""}`.trim());
           return undefined;
+        });
+    },
+    /** Add a lot reported "not on the list" to the physical count, then mark the report added. */
+    addLotToCount(issue: Issue): Promise<void> {
+      if (!source.addIssueLotToCount) {
+        flash("Adding a reported lot to the count needs Dataverse; this preview can't.");
+        return Promise.resolve();
+      }
+      return source
+        .addIssueLotToCount(issue)
+        .then(() => {
+          log("Problem report", issue.ref ?? issue.id, `Added ${issue.lot?.outturn} to the count at ${issue.lot?.location}`);
+          flash(`${issue.lot?.outturn} added to the count at ${issue.lot?.location}. Level 1 will pick it up.`);
+          window.setTimeout(reload, 1000);
+        })
+        .catch((e: unknown) => {
+          console.error(e);
+          flash(`Couldn't add it to the count. ${e instanceof Error ? e.message : ""}`.trim());
         });
     },
     /** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */

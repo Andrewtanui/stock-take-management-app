@@ -26,7 +26,8 @@ export default function Overview() {
   const done = sum(cov, (c) => c.done);
   // Physical vs XBS over the stock counted so far (same rule as Reconciliation and Reports).
   const rec = netVariance({ counts: store.counts, stacks: store.stacks, baskets: store.baskets });
-  const net = rec.pct;
+  // Whole-against-whole on Finance's basis, matching the Reconciliation screen.
+  const net = rec.xbsWholePack ? ((rec.physicalPack - rec.xbsWholePack) / rec.xbsWholePack) * 100 : 0;
   // Dispatch sheets (100%) don't go through approval, so they're neither "waiting" nor counted here.
   const approvable = store.sheets.filter((s) => s.role !== "dispatch");
   const pendingSheets = approvable.filter((s) => s.status === "Submitted").length;
@@ -76,7 +77,7 @@ export default function Overview() {
           label="Net variance vs XBS"
           value={rec.counted ? `${signed(net, 2)}%` : "—"}
           tone={!rec.counted ? undefined : Math.abs(net) <= TARGET_PCT ? "ok" : "crit"}
-          note={rec.counted ? `Target ±${TARGET_PCT}% · ${signed(rec.physical - rec.xbs, 1)} eq60 · on ${Math.round(rec.cover * 100)}% of XBS` : "Nothing counted and submitted yet"}
+          note={rec.counted ? `Target ±${TARGET_PCT}% · ${signed(rec.physicalPack - rec.xbsWholePack, 1)} eq60 · on ${Math.round(rec.cover * 100)}% of XBS` : "Nothing counted and submitted yet"}
         />
         <Stat
           label="Sign-off"
@@ -221,7 +222,7 @@ function ReconChain() {
       title: "Level 1: physical against XBS",
       state: closed ? "done" : "",
       detail: closed
-        ? `Physical ${n(rec.physical)} against XBS ${n(rec.xbs)} bags · ${decided} variances decided`
+        ? `Physical ${n(rec.physicalPack)} against XBS ${n(rec.xbsWholePack)} bags · ${decided} variances decided`
         : "Closes on its own when every stack is in, no recount is open and every variance is decided",
     },
     {

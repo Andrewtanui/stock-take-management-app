@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { ChevronRight, Download, Info } from "lucide-react";
-import { exportReport } from "../data/excel";
 import { basketLines, bricBridge, threeWay, type ReconInput, type ReconRow } from "../data/recon";
+import { exportStockTakeResults } from "../data/results-export";
 import BricBridge from "./BricBridge";
 import BricContracts from "./BricContracts";
 import AfloatPanel from "./AfloatPanel";
 import XbsCorrections from "./XbsCorrections";
 import SubProductsPanel from "./SubProductsPanel";
-import { TARGET_PCT } from "../data/repository";
+import { SITES, TARGET_PCT, allLines } from "../data/repository";
 import { useStore } from "../data/store";
 import { Chip, Code, Diff, PageHead, n, signed } from "../ui/kit";
 
@@ -25,8 +25,8 @@ export default function Reconciliation() {
   const [onlyDiff, setOnlyDiff] = useState(false);
 
   const compared = totals.xbs > 0 || totals.physical > 0;
-  const netEq = totals.physical - totals.xbs;
-  const net = totals.xbs ? (netEq / totals.xbs) * 100 : 0;
+  const netEqWhole = totals.physicalPack - totals.xbsWholePack;
+  const net = totals.xbsWholePack ? (netEqWhole / totals.xbsWholePack) * 100 : 0;
   const differs = (r: ReconRow) => Math.abs(r.physical - r.xbs) >= 0.05 || (r.comtras !== undefined && Math.abs(r.comtras - r.xbsWhole) >= 0.05);
 
   const rows = pb ? secondary.filter((s) => s.primary === pb) : primary;
@@ -34,16 +34,19 @@ export default function Reconciliation() {
   const sbRow = secondary.find((s) => s.key === sb);
   const stockTake = store.stockTakes[0]?.title ?? "Stock take";
 
-  const download = () =>
-    exportReport("Three-way reconciliation", stockTake, {
-      note: "60 kg equivalents. Physical is compared with the XBS stock that has been counted; coverage = share of XBS compared." + (hasComtras ? "" : " No Comtras extract loaded."),
-      tables: [
-        { title: "By primary basket", rows: primary.map(toRow), columns: COLS(hasComtras) },
-        { title: "By secondary basket", rows: secondary.map(toRow), columns: COLS(hasComtras) },
-      ],
+  const downloadResults = () =>
+    exportStockTakeResults({
+      stockTake,
+      periodISO: store.kpiCountDate,
+      input,
+      lines: allLines(),
+      counts: store.counts,
+      comtras: store.comtras?.lines,
+      reconItems: store.reconItems,
+      sites: SITES,
     }).then(
-      () => store.flash("Reconciliation downloaded as Excel."),
-      (e) => store.flash(`Couldn't create the Excel file: ${e instanceof Error ? e.message : String(e)}`),
+      () => store.flash("Stock take results workbook downloaded."),
+      (e) => store.flash(`Couldn't create the results workbook: ${e instanceof Error ? e.message : String(e)}`),
     );
 
   return (
@@ -52,8 +55,8 @@ export default function Reconciliation() {
         title="Three-way reconciliation"
         sub="Physical count vs XBS vs Comtras in 60 kg equivalents, matched at outturn and rolled up to secondary and primary basket. Only stock that has been counted is compared; the rest shows as not counted."
         actions={
-          <button className="btn" onClick={download}>
-            <Download size={18} aria-hidden /> Export to Excel
+          <button className="btn btn-primary" onClick={downloadResults}>
+            <Download size={18} aria-hidden /> Export stock take results
           </button>
         }
       />
@@ -66,9 +69,9 @@ export default function Reconciliation() {
         </div>
         <div className="stat">
           <div className="stat-label">Net, 60 kg equivalents</div>
-          <div className="stat-value">{compared ? signed(netEq, 1) : "—"}</div>
+          <div className="stat-value">{compared ? signed(netEqWhole, 1) : "—"}</div>
           <div className="stat-note">
-            Gross {n(totals.gross, 1)} · counted {n(totals.physical, 1)} of {n(totals.xbsWhole, 1)}
+            Physical (Finance) vs XBS whole · gross {n(totals.grossWhole, 1)} · {n(totals.physicalPack, 1)} of {n(totals.xbsWholePack, 1)}
           </div>
         </div>
         <div className="stat">
@@ -119,7 +122,7 @@ export default function Reconciliation() {
               <tr>
                 <th>{pb ? "Secondary basket" : "Primary basket"}</th>
                 <th className="num">XBS, whole</th>
-                <th className="num">XBS, counted part</th>
+                <th className="num">XBS Whole (Finance)</th>
                 <th className="num">Physical, 60 kg eq</th>
                 <th className="num">Physical (Finance)</th>
                 <th className="num">Physical − XBS</th>
@@ -174,10 +177,10 @@ function Cells({ r }: { r: ReconRow }) {
   return (
     <>
       <td className="num">{n(r.xbsWhole, 1)}</td>
-      <td className="num">{counted ? n(r.xbs, 1) : <span className="muted">not counted</span>}</td>
+      <td className="num">{n(r.xbsWholePack ?? r.xbsWhole, 1)}</td>
       <td className="num">{counted ? n(r.physical, 1) : "—"}</td>
       <td className="num">{counted ? n(r.physicalPack ?? r.physical, 1) : "—"}</td>
-      <td className="num">{counted ? <Diff value={r.physical - r.xbs} d={1} /> : "—"}</td>
+      <td className="num">{counted ? <Diff value={(r.physicalPack ?? r.physical) - (r.xbsWholePack ?? r.xbsWhole)} d={1} /> : "—"}</td>
       <td className="num">{pct(r.cover)}</td>
       <td className="num">{r.comtras === undefined ? "—" : n(r.comtras, 1)}</td>
       <td className="num">{r.comtras === undefined ? "—" : <Diff value={r.comtras - r.xbsWhole} d={1} />}</td>
@@ -197,7 +200,7 @@ function Lines({ input, basket, onlyDiff }: { input: ReconInput; basket: string;
             <th>Grade</th>
             <th>Where</th>
             <th className="num">Physical</th>
-            <th className="num">XBS, counted part</th>
+            <th className="num">XBS (whole lot)</th>
             <th className="num">Difference</th>
             <th>Note</th>
           </tr>
@@ -211,8 +214,8 @@ function Lines({ input, basket, onlyDiff }: { input: ReconInput; basket: string;
               <td>{r.grade}</td>
               <td className="muted">{r.where}</td>
               <td className="num">{r.counted ? n(r.physical, 1) : "—"}</td>
-              <td className="num">{r.compared ? n(r.xbs, 1) : "—"}</td>
-              <td className="num">{r.counted || r.compared ? <Diff value={r.physical - r.xbs} d={1} /> : "—"}</td>
+              <td className="num">{r.xbs > 0 ? n(r.xbs, 1) : "—"}</td>
+              <td className="num">{r.counted || r.xbs > 0 ? <Diff value={r.physical - r.xbs} d={1} /> : "—"}</td>
               <td className="muted small">{r.note}</td>
             </tr>
           ))}
@@ -237,6 +240,7 @@ function totalRow(rows: ReconRow[], hasComtras: boolean): ReconRow {
     key: "total",
     label: "Total",
     xbsWhole,
+    xbsWholePack: sum(rows, (r) => r.xbsWholePack ?? 0),
     xbs,
     physical: sum(rows, (r) => r.physical),
     physicalPack: sum(rows, (r) => r.physicalPack ?? 0),
@@ -245,30 +249,4 @@ function totalRow(rows: ReconRow[], hasComtras: boolean): ReconRow {
   };
 }
 
-const COLS = (hasComtras: boolean) => [
-  { key: "basket", label: "Basket" },
-  { key: "xbsWhole", label: "XBS, whole (eq60)", kind: "num1" as const },
-  { key: "xbs", label: "XBS, counted part (eq60)", kind: "num1" as const },
-  { key: "physical", label: "Physical, 60 kg eq", kind: "num1" as const },
-  { key: "physicalPack", label: "Physical (Finance)", kind: "num1" as const },
-  { key: "diff", label: "Physical − XBS (eq60)", kind: "num1" as const },
-  { key: "cover", label: "Coverage", kind: "pct" as const },
-  ...(hasComtras
-    ? [
-        { key: "comtras", label: "Comtras (eq60)", kind: "num1" as const },
-        { key: "cdiff", label: "Comtras − XBS (eq60)", kind: "num1" as const },
-      ]
-    : []),
-];
-const toRow = (r: ReconRow) => ({
-  basket: r.key === "—" ? "No basket" : r.label,
-  xbsWhole: r.xbsWhole,
-  xbs: r.xbs,
-  physical: r.physical,
-  physicalPack: r.physicalPack ?? r.physical,
-  diff: r.physical - r.xbs,
-  cover: r.cover,
-  comtras: r.comtras,
-  cdiff: r.comtras === undefined ? undefined : r.comtras - r.xbsWhole,
-});
 const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);

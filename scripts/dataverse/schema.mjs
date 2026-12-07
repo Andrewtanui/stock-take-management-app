@@ -729,6 +729,14 @@ export const TABLES = [
       ["stk_linkedcause", "Variance cause it explains", choice("stk_rootcause")],
       ["stk_resolution", "Reply", memo(2000)],
       ["stk_photo", "Photo", file(10240)],
+      // "Lot not on the list" reports: the structured lot the counter found, so a supervisor can
+      // sort it and add it to the physical count. Empty on every other report category.
+      ["stk_outturn", "Outturn", s(30)],
+      ["stk_grade", "Grade", s(30)],
+      ["stk_location", "Location", s(30)],
+      ["stk_bags", "Bags", int()],
+      ["stk_pocketkg", "Pocket kg", dec(2)],
+      ["stk_addedtocount", "Added to count", bool()],
     ],
     lookups: [
       ["stk_site", "Warehouse", "stk_site"],

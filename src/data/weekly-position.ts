@@ -1,23 +1,32 @@
-// Weekly position (rolling mass balance) — Phase 2 (outturn-first).
+// Weekly stock forecast — single-import, days-in-stock model (user's model, 6 Dec 2026).
 //
-// Expected position rolled forward from the last confirmed physical:
-//   opening (prior physical) + purchases − 537 sales ± transfers = expected
-// computed per warehouse × outturn, then rolled up to warehouse and network. Compared with the
-// current physical and XBS. Only 537 sales tied to an Ibero lot (via XbsLine.so) reduce the position;
-// the rest is BRIC/company sales (a memo). Afloat (stuffed-not-invoiced) is a memo, still in XBS.
+// XBS is a frozen snapshot, so comparing two imports is meaningless — the older one is just a subset
+// of the newer. Instead we read ONE XBS upload (e.g. the month-end 1 Dec snapshot) and use each lot's
+// "days in stock" (stk_daysinstock, from the XBS "Stock In Day(s)" column) to reconstruct the week:
+//
+//   Opening (start of week) = lots already in before the week
+//   + Arrivals this week     = lots that came in during the week  (this IS the week's purchases)
+//   = Position (week end)    = the XBS total of the snapshot
+//   (− Shipments ± Transfers ± Adjustments: later phases; one snapshot can't show what LEFT.)
+//
+// Ibero runs the full picture; a third party only takes current + arrivals (nothing ships from there
+// until it is recalled to Ibero). The auction / direct-purchase files are a CROSS-CHECK against the
+// XBS arrivals (bought vs actually in the book), never an additive leg — that would double-count.
 
-import type { CountRow, PrimaryBasket, SiteCode, XbsLine, BasketMap } from "./types";
+import type { SiteCode, XbsLine } from "./types";
 import type { DirectLot } from "./direct-parse";
+import type { AuctionPurchaseLot } from "./auction-purchases-parse";
+import type { ShipmentLine } from "./shipments-parse";
 import type { TransferLine } from "./transfers-parse";
 import type { ContractLine } from "./contracts-parse";
-import type { Proposal } from "./bridge-proposals";
+import { DOC_TYPES } from "./contracts-parse";
 
 const b60 = (kg: number) => kg / 60;
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const UNALLOC = "UNALLOC" as const;
 type Wh = SiteCode | typeof UNALLOC;
 
-export interface SiteRef { code: SiteCode; name: string; short: string }
+export interface SiteRef { code: SiteCode; name: string; short: string; thirdParty: boolean }
 
 function whOf(s: string | undefined, sites: SiteRef[]): SiteCode | undefined {
   const u = (s ?? "").toUpperCase();
@@ -25,132 +34,214 @@ function whOf(s: string | undefined, sites: SiteRef[]): SiteCode | undefined {
   return sites.find((x) => u.startsWith(x.code.toUpperCase()) || (x.short && u.includes(x.short.toUpperCase())) || (x.name && u.includes(x.name.toUpperCase().split(" ")[0])))?.code;
 }
 
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+const addDays = (iso: string, n: number) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return isoDay(d); };
+/** The day a lot arrived: snapshot date minus its days-in-stock. Undefined when days-in-stock is blank. */
+const arrivalOf = (snapshot: string, d?: number) => (d == null ? undefined : addDays(snapshot, -d));
+
+export type LegSign = "base" | "plus" | "minus" | "net";
+
+export interface Leg {
+  key: string;
+  label: string;
+  source: string;
+  phase: number;
+  loaded: boolean;
+  sign: LegSign;
+  bags: number;
+}
+
 export interface Cell {
   wh: Wh;
   outturn: string;
   opening: number;
-  purchases: number;
-  transfers: number;
-  sales: number;
-  expected: number;
-  physical: number;
-  xbs: number;
+  arrivals: number; // came in during the week (from days-in-stock) = the week's purchases
+  blocked: number; // XBS "Blocked for Processing" stock (milling WIP) — its own line
+  shipments: number; // positive = bags that left (Phase 3)
+  transfers: number; // signed net (Phase 4)
+  adjustments: number; // signed net (Phase 5)
+  position: number;
 }
-export interface WhRow extends Omit<Cell, "outturn"> {
+export interface WhForecast extends Omit<Cell, "outturn"> {
   name: string;
-  outturns: number; // how many outturns under it
+  thirdParty: boolean;
+  outturns: number;
 }
-export interface BasketRow { primary: PrimaryBasket; physical: number; xbs: number; variance: number }
 
-export interface WeeklyPositionInput {
-  asOf?: string;
-  openingFrom?: string;
-  openingDate?: string;
-  opening?: { site: SiteCode; outturn: string; kg: number }[];
-  counts: CountRow[];
-  xbs: XbsLine[];
-  directLots?: DirectLot[];
-  transferLines?: TransferLine[];
-  sales537?: ContractLine[];
-  proposals?: Proposal[];
-  baskets: BasketMap[];
+/** One credit note or correction from the 537 journal — a Finance monthly reconciling item. */
+export interface AdjustLine {
+  date: string;
+  kind: string; // e.g. "Sales credit note"
+  group: "credit" | "correction";
+  contract: string;
+  counterparty: string;
+  bags: number; // stock impact, 60 kg bags (purchase side − sales side)
+  value: number; // USD
+}
+
+/** Bought (auction/direct files) vs what XBS shows actually arrived in the week — a reconciliation. */
+export interface CrossCheck {
+  auctionBought: number;
+  directBought: number;
+  bought: number;
+  xbsArrivals: number;
+  gap: number; // bought − arrived: positive = bought but not yet in XBS
+  haveAuction: boolean;
+  haveDirect: boolean;
+}
+
+export interface WeeklyForecastInput {
+  xbs: XbsLine[]; // the chosen XBS upload's lines (carry d = days in stock)
+  snapshotDate: string; // the upload's snapshot date = week end / position date
+  weekStart?: string; // start of the week; default = snapshot − 7 days
+  shipmentLines?: ShipmentLine[]; // shipment tracker (Kenya Op PL) — bags stuffed out of Ibero
+  transferLines?: TransferLine[]; // stock transfer instruction summary — recalls third party → Ibero
+  contractLines?: ContractLine[]; // Comtras 537 journal — credit notes + corrections (adjustments)
+  auctions?: AuctionPurchaseLot[]; // cross-check only
+  directLots?: DirectLot[]; // cross-check only
   sites: SiteRef[];
 }
 
-export interface WeeklyPosition {
-  asOf?: string;
-  openingFrom?: string;
-  hasOpening: boolean;
+export interface WeeklyForecast {
+  snapshotDate: string;
+  weekStart: string;
+  weekEnd: string;
+  legs: Leg[];
+  warehouses: WhForecast[];
   cells: Cell[];
-  warehouses: WhRow[];
-  baskets: BasketRow[];
-  waterfall: { label: string; bags: number; kind: "level" | "move" | "total" }[];
-  totals: { opening: number; purchases: number; transfers: number; sales: number; expected: number; physical: number; xbs: number };
-  afloat: number;
-  company537: number;
+  crosscheck: CrossCheck;
+  adjust: { creditNotes: number; corrections: number; lines: AdjustLine[] }; // breakdown of the adjustments leg
+  undated: number; // lots with no days-in-stock (counted as opening) — honesty note
+  totals: { opening: number; arrivals: number; blocked: number; shipments: number; transfers: number; adjustments: number; position: number };
 }
 
-export function weeklyPosition(input: WeeklyPositionInput): WeeklyPosition {
-  const { asOf, openingFrom, openingDate, opening = [], counts, xbs, directLots = [], transferLines = [], sales537 = [], proposals = [], baskets, sites } = input;
-  const by = (d?: string) => (!d ? true : (!openingDate || d > openingDate) && (!asOf || d <= asOf));
-  const inSale = (d?: string) => !!d && (!openingDate || d > openingDate) && (!asOf || d <= asOf);
+export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
+  const { xbs, snapshotDate, shipmentLines = [], transferLines = [], contractLines = [], auctions = [], directLots = [], sites } = input;
+  const weekEnd = snapshotDate;
+  const weekStart = input.weekStart || addDays(snapshotDate, -7);
+  const inWeek = (d?: string) => !!d && d >= weekStart && d <= weekEnd;
 
-  // One cell per warehouse × outturn.
   const cells = new Map<string, Cell>();
   const cell = (wh: Wh, outturn: string) => {
     const k = `${wh}|${outturn}`;
     let c = cells.get(k);
-    if (!c) { c = { wh, outturn, opening: 0, purchases: 0, transfers: 0, sales: 0, expected: 0, physical: 0, xbs: 0 }; cells.set(k, c); }
+    if (!c) { c = { wh, outturn, opening: 0, arrivals: 0, blocked: 0, shipments: 0, transfers: 0, adjustments: 0, position: 0 }; cells.set(k, c); }
     return c;
   };
+  const isTP = new Map(sites.map((s) => [s.code as Wh, s.thirdParty]));
 
-  for (const o of opening) cell(o.site, o.outturn).opening += b60(o.kg);
-  for (const c of counts) cell(c.site, c.outturn).physical += b60(c.kg);
-  for (const l of xbs) if (l.t === "W") cell(l.wh, l.o).xbs += b60(l.kg);
-  for (const d of directLots) if (by(d.receivedOn)) cell(whOf(d.warehouse, sites) ?? UNALLOC, d.outturn).purchases += b60(d.kg);
-  for (const t of transferLines) {
-    if (!by(t.receivedOn ?? t.issuedOn)) continue;
-    cell(whOf(t.fromZone, sites) ?? UNALLOC, t.outturn).transfers -= b60(t.issuedKg);
-    cell(whOf(t.toZone, sites) ?? UNALLOC, t.outturn).transfers += b60(t.receivedKg);
-  }
-
-  // − 537 sales, ONLY those tied to an Ibero lot (XbsLine.so); allocate to that lot's warehouse × outturn.
-  const linesByContract = new Map<string, XbsLine[]>();
-  for (const l of xbs) if (l.so) { const a = linesByContract.get(l.so) ?? []; a.push(l); linesByContract.set(l.so, a); }
-  let company537 = 0;
-  for (const c of sales537) {
-    const sell = c.sellKg;
-    if (!sell || !inSale(c.bookedOn)) continue;
-    company537 += b60(sell);
-    const ls = c.salesContract ? linesByContract.get(c.salesContract) : undefined;
-    if (ls && ls.length) {
-      const tot = ls.reduce((a, l) => a + l.kg, 0) || 1;
-      for (const l of ls) cell(l.wh, l.o).sales += b60(sell) * (l.kg / tot);
-    }
+  // Split each XBS "W" lot into opening vs arrived-this-week by its days-in-stock; "B" (Blocked for
+  // Processing / milling WIP) is its own line, not split.
+  let undated = 0;
+  for (const l of xbs) {
+    const bags = b60(l.kg);
+    const c = cell(l.wh, l.o);
+    if (l.t === "B") { c.blocked += bags; continue; }
+    if (l.t !== "W") continue;
+    const arr = arrivalOf(snapshotDate, l.d);
+    if (arr == null) { c.opening += bags; undated++; } // no date → assume it was already there
+    else if (inWeek(arr)) c.arrivals += bags;
+    else c.opening += bags; // arrived before the week
   }
 
   const allCells = [...cells.values()];
-  for (const c of allCells) c.expected = r1(c.opening + c.purchases + c.transfers - c.sales);
-  for (const c of allCells) { c.opening = r1(c.opening); c.purchases = r1(c.purchases); c.transfers = r1(c.transfers); c.sales = r1(c.sales); c.physical = r1(c.physical); c.xbs = r1(c.xbs); }
+  for (const c of allCells) {
+    c.position = r1(c.opening + c.arrivals + c.blocked - c.shipments + c.transfers + c.adjustments);
+    c.opening = r1(c.opening); c.arrivals = r1(c.arrivals); c.blocked = r1(c.blocked); c.shipments = r1(c.shipments); c.transfers = r1(c.transfers); c.adjustments = r1(c.adjustments);
+  }
 
-  // Roll up to warehouse.
   const whKeys: Wh[] = [...sites.map((s) => s.code), UNALLOC];
-  const warehouses: WhRow[] = whKeys
+  const warehouses: WhForecast[] = whKeys
     .map((wh) => {
       const cs = allCells.filter((c) => c.wh === wh);
       const s = (f: (c: Cell) => number) => r1(cs.reduce((a, c) => a + f(c), 0));
       return {
         wh, name: wh === UNALLOC ? "Unallocated" : sites.find((x) => x.code === wh)?.short ?? wh,
-        opening: s((c) => c.opening), purchases: s((c) => c.purchases), transfers: s((c) => c.transfers),
-        sales: s((c) => c.sales), expected: s((c) => c.expected), physical: s((c) => c.physical), xbs: s((c) => c.xbs),
-        outturns: cs.filter((c) => c.opening || c.purchases || c.transfers || c.sales || c.physical || c.xbs).length,
+        thirdParty: isTP.get(wh) ?? false,
+        opening: s((c) => c.opening), arrivals: s((c) => c.arrivals), blocked: s((c) => c.blocked), shipments: s((c) => c.shipments),
+        transfers: s((c) => c.transfers), adjustments: s((c) => c.adjustments), position: s((c) => c.position),
+        outturns: cs.filter((c) => c.opening || c.arrivals || c.blocked || c.shipments || c.transfers || c.adjustments).length,
       };
     })
-    .filter((w) => w.opening || w.purchases || w.transfers || w.sales || w.physical || w.xbs);
+    .filter((w) => w.opening || w.arrivals || w.blocked || w.shipments || w.transfers || w.adjustments);
 
-  const sum = (f: (r: WhRow) => number) => r1(warehouses.reduce((a, r) => a + f(r), 0));
-  const totals = { opening: sum((r) => r.opening), purchases: sum((r) => r.purchases), transfers: sum((r) => r.transfers), sales: sum((r) => r.sales), expected: sum((r) => r.expected), physical: sum((r) => r.physical), xbs: sum((r) => r.xbs) };
+  // Shipments (Kenya Op PL tracker), stuffed out of the warehouse during the week. Coffee ships from
+  // Ibero only (third parties don't ship), so net at IBR. The XBS snapshot already EXCLUDES shipped
+  // coffee, so shipments don't lower the position — they restore the true opening (opening += shipped),
+  // closing the flow: opening + arrivals − shipments = position.
+  const shipments = r1(shipmentLines.filter((l) => inWeek(l.stuffedOn)).reduce((a, l) => a + (l.bags || 0), 0));
+  if (shipments) {
+    const ibr = warehouses.find((w) => w.wh === "IBR") ?? warehouses.find((w) => !w.thirdParty && w.wh !== "UNALLOC");
+    if (ibr) { ibr.shipments = shipments; ibr.opening = r1(ibr.opening + shipments); }
+  }
 
-  // Basket roll-up (Finance).
-  const primaryOf = (code?: string): PrimaryBasket => baskets.find((b) => b.code === code)?.primary ?? "FAQ";
-  const batchBasket = new Map<string, string | undefined>();
-  const outturnBasket = new Map<string, string | undefined>();
-  for (const l of xbs) { if (l.b && !batchBasket.has(l.b)) batchBasket.set(l.b, l.bc); if (!outturnBasket.has(l.o)) outturnBasket.set(l.o, l.bc); }
-  const bk: Record<PrimaryBasket, { physical: number; xbs: number }> = { Plus: { physical: 0, xbs: 0 }, FAQ: { physical: 0, xbs: 0 }, Grinder: { physical: 0, xbs: 0 } };
-  for (const l of xbs) if (l.t === "W") bk[primaryOf(l.bc)].xbs += b60(l.kg);
-  for (const c of counts) bk[primaryOf(batchBasket.get(c.batch) ?? outturnBasket.get(c.outturn))].physical += b60(c.kg);
-  const basketRows: BasketRow[] = (["Plus", "FAQ", "Grinder"] as PrimaryBasket[]).map((p) => ({ primary: p, physical: r1(bk[p].physical), xbs: r1(bk[p].xbs), variance: r1(bk[p].physical - bk[p].xbs) }));
+  // Transfers = recalls third party → Ibero, issued during the week. The recalled coffee left the third
+  // party (gone from its snapshot) and now sits at Ibero (already in Ibero's snapshot). So, like
+  // shipments, we restore the SOURCE third party's true opening and show it as "− recalled"; we do NOT
+  // add it to Ibero (it is already in Ibero's position) — Ibero's arrivals already include recalls.
+  let recalled = 0;
+  for (const tr of transferLines) {
+    if (!inWeek(tr.issuedOn ?? tr.receivedOn)) continue;
+    const src = whOf(tr.fromZone, sites);
+    if (!src || !(isTP.get(src) ?? false)) continue; // only recalls out of a third party
+    const bags = b60(tr.issuedKg || tr.receivedKg || tr.instructedKg);
+    const w = warehouses.find((x) => x.wh === src);
+    if (w) { w.transfers = r1(w.transfers - bags); w.opening = r1(w.opening + bags); recalled = r1(recalled + bags); }
+  }
 
-  const afloat = r1(proposals.filter((p) => p.kind === "Coffee afloat").reduce((a, p) => a + p.bags, 0));
-  const waterfall: WeeklyPosition["waterfall"] = [
-    { label: openingFrom ? `Opening — ${openingFrom} physical` : "Opening (prior physical)", bags: totals.opening, kind: "level" },
-    { label: "+ Direct purchases", bags: totals.purchases, kind: "move" },
-    { label: "± Transfers (net)", bags: totals.transfers, kind: "move" },
-    { label: "− 537 sales (from Ibero stock)", bags: -totals.sales, kind: "move" },
-    { label: "= Expected position", bags: totals.expected, kind: "total" },
-    { label: "Current physical", bags: totals.physical, kind: "level" },
-    { label: "XBS book", bags: totals.xbs, kind: "level" },
+  // Adjustments (reconciling layer): credit notes + corrections from the Comtras 537 journal, booked in
+  // the week. Stock impact = buy60 − sell60 (a purchase credit lowers stock; a sales credit returns it).
+  // Already in the snapshot, so — like shipments/transfers — net into the opening to keep the identity.
+  const CREDIT = new Set([61, 65, 71, 75]), CORR = new Set([15, 25]);
+  let creditNotes = 0, corrections = 0;
+  const adjustLines: AdjustLine[] = [];
+  for (const l of contractLines) {
+    if (!inWeek(l.bookedOn)) continue;
+    const isCredit = CREDIT.has(l.docType), isCorr = CORR.has(l.docType);
+    if (!isCredit && !isCorr) continue;
+    const impact = r1((l.buy60 || 0) - (l.sell60 || 0));
+    if (isCredit) creditNotes = r1(creditNotes + impact);
+    else corrections = r1(corrections + impact);
+    adjustLines.push({
+      date: l.bookedOn,
+      kind: DOC_TYPES[l.docType] ?? `Doc type ${l.docType}`,
+      group: isCredit ? "credit" : "correction",
+      contract: l.salesContract || l.purchaseContract || "",
+      counterparty: l.counterparty || "",
+      bags: impact,
+      value: r1((l.buyValue || 0) + (l.sellValue || 0)),
+    });
+  }
+  adjustLines.sort((a, b) => (a.date < b.date ? 1 : -1));
+  const adjustment = r1(creditNotes + corrections);
+  if (adjustment) {
+    const ibr = warehouses.find((w) => w.wh === "IBR") ?? warehouses.find((w) => !w.thirdParty && w.wh !== "UNALLOC");
+    if (ibr) { ibr.adjustments = adjustment; ibr.opening = r1(ibr.opening - adjustment); }
+  }
+
+  const sum = (f: (r: WhForecast) => number) => r1(warehouses.reduce((a, r) => a + f(r), 0));
+  const totals = {
+    opening: sum((r) => r.opening), arrivals: sum((r) => r.arrivals), blocked: sum((r) => r.blocked), shipments: sum((r) => r.shipments),
+    transfers: sum((r) => r.transfers), adjustments: sum((r) => r.adjustments), position: sum((r) => r.position),
+  };
+
+  // Cross-check: bought (auction + direct in the week) vs what XBS shows arrived.
+  const auctionBought = r1(auctions.reduce((a, x) => a + b60(x.kg), 0));
+  const directBought = r1(directLots.filter((d) => inWeek(d.receivedOn)).reduce((a, d) => a + b60(d.receivedKg || d.warrantKg || d.kg), 0));
+  const bought = r1(auctionBought + directBought);
+  const crosscheck: CrossCheck = {
+    auctionBought, directBought, bought, xbsArrivals: totals.arrivals, gap: r1(bought - totals.arrivals),
+    haveAuction: auctions.length > 0, haveDirect: directBought !== 0,
+  };
+
+  const legs: Leg[] = [
+    { key: "opening", label: "Opening (start of week)", source: "XBS upload — lots in before the week", phase: 1, loaded: xbs.length > 0, sign: "base", bags: totals.opening },
+    { key: "arrivals", label: "Arrivals this week", source: "XBS days-in-stock (the week's receipts)", phase: 2, loaded: totals.arrivals !== 0, sign: "plus", bags: totals.arrivals },
+    { key: "blocked", label: "Blocked / milling (WIP)", source: "XBS — Blocked for Processing stock", phase: 1, loaded: totals.blocked !== 0, sign: "plus", bags: totals.blocked },
+    { key: "shipments", label: "Shipments out", source: "Shipment tracker — Kenya Op P&L (stuffed, from Ibero)", phase: 3, loaded: shipments !== 0, sign: "minus", bags: totals.shipments },
+    { key: "transfers", label: "Transfers (recalled to Ibero)", source: "Stock transfer instruction summary", phase: 4, loaded: recalled !== 0, sign: "net", bags: totals.transfers },
+    { key: "adjustments", label: "Adjustments", source: "Credit notes + corrections (Comtras 537 journal)", phase: 5, loaded: adjustment !== 0, sign: "net", bags: totals.adjustments },
   ];
 
-  return { asOf, openingFrom, hasOpening: opening.length > 0, cells: allCells, warehouses, baskets: basketRows, waterfall, totals, afloat, company537: r1(company537) };
+  return { snapshotDate, weekStart, weekEnd, legs, warehouses, cells: allCells, crosscheck, adjust: { creditNotes, corrections, lines: adjustLines }, undated, totals };
 }

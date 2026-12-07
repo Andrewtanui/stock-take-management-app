@@ -205,6 +205,31 @@ export function planAutoDecisions(
     }
   }
 
+  // A2b: an open "over" that pairs by WEIGHT with a side ALREADY accepted as moved (from an earlier
+  // Level 1 run). The other half of the move is accepted but this half was left open — because the
+  // accepted side balanced in units (short only in weight, so Rule A's unit-pair test fails) or a blind
+  // recount intervened and the guard parked it. Close it here so a move isn't left half-decided.
+  // (Dec 2026: 03IM0080 +4 units / 195 kg at B-12/13-2 vs 195.4 kg already accepted as moved at B-12-1.)
+  for (const v of fresh) {
+    if (done.has(v.id) || v.expectedUnits !== 0 || v.countedKg <= 0) continue;
+    const o = v.outturn.toUpperCase();
+    const match = moved.find(
+      (m) =>
+        m.outturn.toUpperCase() === o &&
+        m.expectedKg !== undefined && m.countedKg !== undefined &&
+        m.expectedKg - m.countedKg > 0 && // the accepted side is short by weight (stock left it)
+        Math.abs(v.countedKg - (m.expectedKg - m.countedKg)) <= Math.max(s.unitOnlyKg, m.expectedKg * 0.01),
+    );
+    if (!match) continue;
+    add({
+      id: v.id,
+      act: "accept",
+      cause: "Split lot",
+      rule: "Moved within the warehouse",
+      why: `Decided automatically (moved within the warehouse): ${v.outturn} was counted ${n(v.countedUnits)} bags / ${n(v.countedKg)} kg at ${v.stack || "a zone"} where XBS has none, matching the ${n(match.expectedKg! - match.countedKg!)} kg already accepted as moved from ${match.stack || "another zone"}. The other half of the move; Warehouse to update the location in XBS.`,
+    });
+  }
+
   // A3: location correction at the outturn level, for an over A2 couldn't pair (no drafted short —
   // a blocked-for-processing XBS line, or an XBS zone that wasn't counted). A "+N at a zone XBS doesn't
   // list" whose outturn's WHOLE counted total is within what XBS holds is the same lot at a different

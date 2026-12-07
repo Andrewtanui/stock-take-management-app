@@ -238,6 +238,8 @@ export interface DataSource {
   saveKpis?(kpis: Kpi[], freeze: boolean): Promise<void>;
   /** Stores the upload as a new locked import; returns its name. */
   importXbs(upload: XbsUploadToSave, onProgress?: (done: number, total: number) => void): Promise<string>;
+  /** XBS lines of any import (by its IMP-… name), for the weekly forecast's opening/book comparison. */
+  importLines?(importName: string): Promise<XbsLine[]>;
   addReconItem(item: ReconItem): Promise<string>;
   removeReconItem(id: string): Promise<void>;
   /** Adds a comment to an exception's or a variance's thread; returns its id. */
@@ -264,6 +266,8 @@ export interface DataSource {
   importCounts?(plan: CountImportPlan, file: string, onProgress?: (done: number, total: number) => void): Promise<void>;
   /** Loads a third-party warehouse's stamped stock-balance report (parsed from its PDF) as a submitted count. */
   importThirdPartyCount?(upload: TPCountUpload): Promise<TPImportResult>;
+  /** Adds a lot reported "not on the list" to the physical count, and marks the report added. */
+  addIssueLotToCount?(issue: Issue): Promise<void>;
   /** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
   thirdPartyExpected?(site: SiteCode): Promise<TPExpectedLot[]>;
   /** Stores Trading's direct purchase lots for the active stock take (locked: once per stock take). */

@@ -23,12 +23,12 @@
 //    entered as 56 bags at 11 kg.
 // Under a bag on a lot that was counted is weight: not an item, it stays in the franchise.
 
-import type { SiteCode, Variance, XbsLine } from "./types";
+import type { CountRow, SiteCode, Variance, XbsLine } from "./types";
 
 /** Bags at or above which a blocked lot not found is a data correction, not short weight. */
 export const LARGE = 5;
 
-export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Sale not delivered" | "Moved / booked elsewhere" | "Processing / posting timing" | "Unposted receipt" | "Weight loss claim" | "Data correction" | "Short weights" | "Counted, not in XBS" | "Count error";
+export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Sale not delivered" | "Moved / booked elsewhere" | "Processing / posting timing" | "Unposted receipt" | "Weight loss claim" | "Data correction" | "Short weights" | "Duplicate physical count" | "Counted, not in XBS" | "Count error";
 
 // Respect the Level 1 decision: a lot whose net variance already carries one of these settled causes
 // is explained, so it is filed under its own line, never the unexplained "count error" catch-all.
@@ -39,7 +39,7 @@ const CAUSE_BUCKET: Record<string, CountItemKind> = {
   "Posting timing / late posting": "Processing / posting timing",
   "Unposted receipt": "Unposted receipt",
   "Weight loss: claim from warehouse": "Weight loss claim",
-  "Duplicate entry": "Counted, not in XBS",
+  "Duplicate entry": "Duplicate physical count",
   "Partial delivery: rest still at third party": "Third party not counted",
 };
 
@@ -91,12 +91,23 @@ interface Lot {
  * The count's reconciling items. `variances` = the lot differences from Level 1 (all states: a lot
  * still open is still a difference); `lines` = the stock take's XBS snapshot; `thirdParty` = codes.
  */
-export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: Set<SiteCode>): CountItem[] {
+export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: Set<SiteCode>, counts: CountRow[] = []): CountItem[] {
   const xbs = new Map<string, XbsLine[]>();
   const byBatch = new Map<string, XbsLine[]>();
   for (const l of lines) {
     xbs.set(key(l.wh, l.o, l.i), [...(xbs.get(key(l.wh, l.o, l.i)) ?? []), l]);
     byBatch.set(`${l.wh}|${up(l.b)}`, [...(byBatch.get(`${l.wh}|${up(l.b)}`) ?? []), l]);
+  }
+  // Whole-lot XBS and counted kg, to net a moved lot over the full snapshot rather than the one-sided
+  // variance rows: XBS often parks the balance at a combined zone (e.g. B/C-01/02-1) that has no
+  // stack, so no "-" variance is raised there and the lot looks like a pure surplus.
+  const xbsByLot = new Map<string, number>();
+  for (const l of lines) xbsByLot.set(key(l.wh, l.o, l.i), (xbsByLot.get(key(l.wh, l.o, l.i)) ?? 0) + l.kg);
+  const countByLot = new Map<string, number>();
+  for (const c of counts) {
+    if (c.other) continue; // other stock / sub-products are not XBS lots
+    const k = key(c.site, c.outturn, c.grade);
+    countByLot.set(k, (countByLot.get(k) ?? 0) + c.kg);
   }
   const linesOf = (lot: Pick<Lot, "site" | "outturn" | "grade" | "batch">) =>
     (lot.batch && byBatch.get(`${lot.site}|${up(lot.batch)}`)) || xbs.get(key(lot.site, lot.outturn, lot.grade)) || [];
@@ -151,7 +162,16 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
     const dominant = [...v.causeKg].sort((a, b) => b[1] - a[1])[0]?.[0];
     const mapped = dominant ? CAUSE_BUCKET[dominant] : undefined;
     if (mapped) {
-      add(mapped, v, bags, batch);
+      // A moved / split lot usually shows only its "+" side as a variance (counted where found); its
+      // XBS balance sits at a combined zone with no stack, so the "-" side is never raised. Net the
+      // lot over the whole XBS snapshot and the whole count, so the two sides cancel; near-zero nets
+      // (the coffee is accounted for, just mis-located in XBS) then drop out instead of inflating.
+      let mbags = bags;
+      if (mapped === "Moved / booked elsewhere" && counts.length) {
+        const k = key(v.site, v.outturn, v.grade);
+        mbags = ((xbsByLot.get(k) ?? v.expectedKg) - (countByLot.get(k) ?? v.countedKg)) / 60;
+      }
+      if (Math.abs(mbags) >= 0.01) add(mapped, v, mbags, batch);
       continue;
     }
     if (!ls.length || v.expectedKg <= 0) add(otherGrade ? "Count error" : "Counted, not in XBS", v, bags, v.batch);
@@ -163,7 +183,7 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
     else add("Count error", v, bags, batch);
   }
 
-  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Sale not delivered", "Moved / booked elsewhere", "Processing / posting timing", "Unposted receipt", "Weight loss claim", "Data correction", "Short weights", "Counted, not in XBS", "Count error"];
+  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Sale not delivered", "Moved / booked elsewhere", "Processing / posting timing", "Unposted receipt", "Weight loss claim", "Data correction", "Short weights", "Duplicate physical count", "Counted, not in XBS", "Count error"];
   return ORDER.flatMap((kind) => {
     const g = groups.get(kind);
     if (!g || Math.abs(g.bags) < 0.01) return [];
@@ -187,7 +207,9 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
             ? `XBS data correction: ${g.lots.map((l) => l.outturn).join(", ")}`
             : kind === "Short weights"
               ? `Short weights (${where})`
-              : kind === "Counted, not in XBS"
+              : kind === "Duplicate physical count"
+                ? `Duplicate physical count (${where})`
+                : kind === "Counted, not in XBS"
                 ? `Counted, not in XBS (${where})`
                 : `Count errors to recount (${where})`;
     return [{ kind, label, bags: r2(g.bags), lots: g.lots.sort((a, b) => Math.abs(b.bags) - Math.abs(a.bags)), inXbs: false as const }];

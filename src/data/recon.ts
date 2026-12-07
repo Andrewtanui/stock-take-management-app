@@ -29,7 +29,10 @@ export interface ReconRow {
   primary?: PrimaryBasket | typeof NOT_MAPPED;
   /** XBS for the whole basket / warehouse. */
   xbsWhole: number;
-  /** XBS for the part that has been counted — what Physical is compared with. */
+  /** XBS for the whole basket on Finance's pack basis (LIGHTS in 50 kg bags, rest 60 kg) — compared
+   * with Physical (Finance) so a split lot nets whole-against-whole, not against the counted part. */
+  xbsWholePack?: number;
+  /** XBS for the part that has been counted. Kept for the coverage figure. */
   xbs: number;
   physical: number;
   /** Physical in the bags as actually packed (LIGHTS in 50 kg bags) — Finance's basis. */
@@ -96,6 +99,7 @@ export function threeWay(input: ReconInput) {
   for (const l of allLines()) {
     const r = row(l.bc ?? NO_BASKET);
     r.xbsWhole += eq(l.kg);
+    r.xbsWholePack = (r.xbsWholePack ?? 0) + l.kg / packKgOf(l.i);
     if (inScope(l)) r.xbs += eq(l.kg);
   }
   for (const c of counts) {
@@ -127,6 +131,7 @@ export function threeWay(input: ReconInput) {
       key: p,
       label: p,
       xbsWhole: sum(xs, (x) => x.xbsWhole),
+      xbsWholePack: sum(xs, (x) => x.xbsWholePack ?? 0),
       xbs: sum(xs, (x) => x.xbs),
       physical: sum(xs, (x) => x.physical),
       physicalPack: sum(xs, (x) => x.physicalPack ?? 0),
@@ -151,10 +156,10 @@ export function basketLines(input: ReconInput, basket: string) {
     if ((l.bc ?? NO_BASKET) !== basket) continue;
     const site = SITES.find((s) => s.code === l.wh);
     const r = get(l.wh, l.o, l.i, `${site?.short ?? l.wh}${l.z && l.z !== "TEMP-0-0" ? " " + l.z : ""}`);
-    if (inScope(l)) {
-      r.xbs += eq(l.kg);
-      r.compared = true;
-    }
+    // Whole-lot XBS for the outturn (every zone, including combined zones with no stack), so the
+    // per-outturn difference nets whole-against-whole and reconciles with the basket summary.
+    r.xbs += eq(l.kg);
+    if (inScope(l)) r.compared = true;
   }
   for (const c of counts) {
     if (basketOf(c) !== basket) continue;
@@ -206,11 +211,14 @@ function totalOf(rows: ReconRow[], hasComtras: boolean) {
   const physical = sum(rows, (r) => r.physical);
   return {
     xbsWhole,
+    xbsWholePack: sum(rows, (r) => r.xbsWholePack ?? r.xbsWhole),
     xbs,
     physical,
     physicalPack: sum(rows, (r) => r.physicalPack ?? 0),
     comtras: hasComtras ? sum(rows, (r) => r.comtras ?? 0) : undefined,
     gross: sum(rows, (r) => Math.abs(r.physical - r.xbs)),
+    // Whole-against-whole on Finance's basis, to match the basket table's "Physical − XBS (Finance)".
+    grossWhole: sum(rows, (r) => Math.abs((r.physicalPack ?? r.physical) - (r.xbsWholePack ?? r.xbsWhole))),
     cover: xbsWhole ? xbs / xbsWhole : 0,
   };
 }

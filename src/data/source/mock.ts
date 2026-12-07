@@ -359,6 +359,10 @@ let importN = 0;
 
 export const mockSource: DataSource = {
   kind: "mock",
+  // Demo has a single snapshot; the weekly forecast's opening/book picker falls back to allLines().
+  async importLines() {
+    return [];
+  },
   // The physical count import against the demo's XBS snapshot (2 Mar 2026): the preview works, the load only pretends.
   async planCounts(csvText, opt) {
     const plan = planCountImport(

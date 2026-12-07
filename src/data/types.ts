@@ -65,6 +65,8 @@ export type ImportStatus = "Validated" | "Imported" | "Failed" | "Superseded";
 export interface XbsImport {
   id: string;
   at: string;
+  /** Snapshot date as ISO yyyy-mm-dd, for date math (the weekly forecast period). */
+  date?: string;
   by: string;
   files: string[];
   rows: number;
@@ -286,7 +288,10 @@ export interface DirectPurchase {
 }
 
 export interface Issue {
+  /** Unique record id (Dataverse GUID). Used for selection and updates. */
   id: string;
+  /** Human reference shown on the card (e.g. "C-121"); not unique, display only. */
+  ref?: string;
   category: string;
   site: SiteCode;
   screen: string;
@@ -299,6 +304,10 @@ export interface Issue {
   linkedCause?: RootCause;
   /** Dataverse Note id of the counter's photo, if one was sent. */
   photo?: string;
+  /** "Lot not on the list": the lot the counter found, captured so it can be added to the count. */
+  lot?: { outturn: string; grade: string; location: string; bags: number; pocketKg: number };
+  /** True once the reported lot has been added to the physical count (drops off the pending list). */
+  addedToCount?: boolean;
 }
 
 export interface AuditEntry {

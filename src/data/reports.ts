@@ -292,20 +292,31 @@ function varianceBy(input: ReportInput, by: "site" | "grade"): ReportOut {
 function varianceByOutturn(input: ReportInput): ReportOut {
   const counts = currentCounts(input.counts).filter((c) => !c.other);
   const inScope = comparable(input, counts);
+  const up = (s: string) => s.toUpperCase().trim();
+  // Group by warehouse + outturn + GRADE. One outturn can hold several grades, each its own batch at its
+  // own zone (05CL0015 = AA 65, AB 51, C 7, TT 5, HE 1). Grouping by grade keeps every row internally
+  // consistent — the grade label matches its own numbers — instead of printing one grade's label over the
+  // sum of several.
+  const key = (wh: SiteCode, o: string, g: string) => `${wh}|${up(o)}|${up(g)}`;
+  // Grade+outturn combinations that were counted (at any bay). For these, sum the WHOLE XBS of that grade
+  // (all its zones), not just submitted-stack lines — otherwise a lot counted at a different zone than XBS
+  // records (a move) drops the XBS lines at its real zone and reads as a surplus (e.g. 05CL0015 AA counted
+  // at D-02-1 but XBS has it at E-01/02-2 → without this, XBS shows 12 vs counted 128 instead of ~129 each).
+  const countedKeys = new Set(counts.map((c) => key(c.site, c.outturn, c.grade)));
   const groups = new Map<string, Row>();
-  const get = (wh: SiteCode, o: string, g: string) => groups.get(`${wh}|${o}`) ?? { wh: short(wh), outturn: o, grade: g, xbsU: 0, xbs: 0, physU: 0, phys: 0 };
+  const get = (wh: SiteCode, o: string, g: string) => groups.get(key(wh, o, g)) ?? { wh: short(wh), outturn: o, grade: g, xbsU: 0, xbs: 0, physU: 0, phys: 0 };
   for (const l of allLines()) {
-    if (!inScope(l)) continue;
+    if (!countedKeys.has(key(l.wh, l.o, l.i)) && !inScope(l)) continue;
     const r = get(l.wh, l.o, l.i);
     add(r, "xbsU", l.u);
     add(r, "xbs", eq(l.kg));
-    groups.set(`${l.wh}|${l.o}`, r);
+    groups.set(key(l.wh, l.o, l.i), r);
   }
   for (const c of counts) {
     const r = get(c.site, c.outturn, c.grade);
     add(r, "physU", c.units);
     add(r, "phys", eq(c.kg));
-    groups.set(`${c.site}|${c.outturn}`, r);
+    groups.set(key(c.site, c.outturn, c.grade), r);
   }
   const rows: (Row & { diff: number })[] = [...groups.values()].map((r) => ({ ...r, diff: (r.phys as number) - (r.xbs as number) }));
   rows.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || String(a.outturn).localeCompare(String(b.outturn)));

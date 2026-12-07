@@ -86,7 +86,8 @@ const ALIKE: Record<CountItemKind, RegExp> = {
   "Weight loss claim": /weight.?loss|claim/i,
   "Data correction": /correction/i,
   "Short weights": /short\s*weight/i,
-  "Counted, not in XBS": /duplicate|not in xbs|off system/i,
+  "Duplicate physical count": /duplicate|counted twice/i,
+  "Counted, not in XBS": /not in xbs|off system/i,
   "Count error": /recount|count error/i,
 };
 
@@ -134,7 +135,7 @@ export function bridgeProposals(p: ProposalInput): Proposal[] {
 
   // The count's items: each lot's difference against XBS, sorted by Finance's rules.
   const thirdParty = new Set(p.sites.filter((x) => x.thirdParty).map((x) => x.code));
-  const items = countItems(p.variances, p.lines, thirdParty);
+  const items = countItems(p.variances, p.lines, thirdParty, p.counts ?? []);
   const ds = items.find((i) => i.kind === "Direct sale not counted");
 
   // Kenyan longs: contracted coffee BRIC holds as Longs (Kenya lines of the P526), less the

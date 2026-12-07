@@ -1,8 +1,10 @@
 # Dataverse schema — IBKY Stock Take
 
-Status: **live in three environments** — the Pathways **development** environment (built 9 Oct 2026, last schema
-change 4 Nov 2026: tables 33 `stk_transferline` and 34 `stk_weighticket`, XBS's stock transfers and weighbridge
-tickets), **NKG_Demo** (last updated 5 Nov: same tables, choices, roles, sites and apps as dev, including tables
+Status: **live in three environments** — the Pathways **development** environment (built 9 Oct 2026; last schema
+change Dec 2026: six **"Lot not on the list"** columns on 20 `stk_issue` — `stk_outturn`, `stk_grade`,
+`stk_location`, `stk_bags`, `stk_pocketkg`, `stk_addedtocount` — so a counter's found lot is captured and a
+supervisor can add it to the count; before that, 4 Nov 2026 added tables 33 `stk_transferline` and 34
+`stk_weighticket`, XBS's stock transfers and weighbridge tickets), **NKG_Demo** (last updated 5 Nov: same tables, choices, roles, sites and apps as dev, including tables
 33-34, their roles and the Hub's two new data sources) and, since this week's user-acceptance test, **NKG East
 Africa (EA)** — the live NKG tenant (automation account `automation.nkgea@nkg.coffee`), which also holds Jones'
 agent engine on its own separate 47 `ibky_` tables alongside our 35 `stk_` tables. All three environments carry the
@@ -564,6 +566,15 @@ the problem".
 | `stk_linkedcause` | `stk_rootcause` | Feeds variance analysis |
 | `stk_resolution` | Multiline 2000 | Reply shown to the counter |
 | `stk_photo` | File | Not used; photos are notes (see above) |
+| `stk_outturn` / `stk_grade` / `stk_location` | Text 30 | **"Lot not on the list"** reports only: the found lot the counter captured (outturn, grade, location) |
+| `stk_bags` | Whole number | Full bags of the found lot |
+| `stk_pocketkg` | Decimal (2) | Loose kilos of the found lot |
+| `stk_addedtocount` | Yes/No | Set when a supervisor adds the found lot to the physical count (from XBS corrections); until then it sits as a report. Empty on every other report category |
+
+"Lot not on the list" reports (category *Lot not on the list*) carry the structured lot a counter found
+but XBS didn't list, so a supervisor can sort it and — via the Hub's XBS corrections — add it to the
+physical count (creating a found count line and setting `stk_addedtocount`). Every other category leaves
+these columns empty.
 
 ### 21. `stk_counterprofile` — Counter profile (added 18 Oct 2026)
 One per person who counts. Used by the random counter allocation.

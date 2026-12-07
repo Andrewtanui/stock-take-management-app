@@ -594,7 +594,7 @@ async function load(): Promise<MgmtData> {
   for (const u of peopleRows) if (u.fullname && !u.fullname.startsWith("#")) ids.person.set(u.fullname, u.systemuserid);
 
   const [issueRows, dpRows] = await Promise.all([
-    all((o) => Stk_issuesService.getAll(o), { select: ["stk_issueid", "stk_name", "stk_category", "_stk_site_value", "stk_screen", "stk_description", "stk_status", "stk_resolution", "stk_linkedcause", "_stk_assignedto_value", "_createdby_value", "createdon"], orderBy: ["createdon desc"] }, "read problem reports"),
+    all((o) => Stk_issuesService.getAll(o), { select: ["stk_issueid", "stk_name", "stk_category", "_stk_site_value", "stk_screen", "stk_description", "stk_status", "stk_resolution", "stk_linkedcause", "_stk_assignedto_value", "_createdby_value", "createdon", "stk_outturn", "stk_grade", "stk_location", "stk_bags", "stk_pocketkg", "stk_addedtocount"] as never, orderBy: ["createdon desc"] }, "read problem reports"),
     all((o) => Stk_directpurchasesService.getAll(o), { select: ["stk_name", "stk_supplier", "stk_suppliertype", "stk_outturn", "stk_warrant", "stk_grade", "stk_bagscontracted", "stk_bagsinvoiced", "stk_bagsdelivered", "stk_invoicedate"] }, "read direct purchases"),
   ]);
 
@@ -668,7 +668,7 @@ async function load(): Promise<MgmtData> {
     ),
     all(
       (o) => Stk_exceptionsService.getAll(o),
-      { select: ["stk_exceptionid", "stk_name", "stk_kind", "stk_source", "stk_reference", "stk_department", "stk_bags", "stk_duedate", "stk_status", "stk_escalationlevel", "stk_priority", "stk_resolution", "stk_closedon", "_stk_stocktake_value", "createdon", "_ownerid_value"] as never, orderBy: ["createdon desc"] },
+      { select: ["stk_exceptionid", "stk_name", "stk_kind", "stk_source", "stk_reference", "stk_department", "stk_bags", "stk_duedate", "stk_status", "stk_escalationlevel", "stk_priority", "stk_resolution", "stk_closedon", "_stk_stocktake_value", "createdon", "_ownerid_value"] as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}`, orderBy: ["createdon desc"] },
       "read exceptions",
     ),
   ]);
@@ -879,6 +879,7 @@ async function load(): Promise<MgmtData> {
   const imports: XbsImport[] = importRows.map((r) => ({
     id: r.stk_name,
     at: stamp(r.stk_snapshotat ?? r.createdon),
+    date: (r.stk_snapshotat ?? r.createdon ?? "").slice(0, 10) || undefined,
     by: nm(r._stk_importedby_value),
     files: (r.stk_filenames ?? "").split("\n").filter(Boolean),
     rows: r.stk_rowcount ?? 0,
@@ -905,9 +906,11 @@ async function load(): Promise<MgmtData> {
     bagsDelivered: r.stk_bagsdelivered ?? 0,
     invoiceDate: r.stk_invoicedate ? day(r.stk_invoicedate, true) : "—",
   }));
-  for (const r of issueRows) ids.issue.set(r.stk_name, r.stk_issueid);
-  const issues: Issue[] = issueRows.map((r) => ({
-    id: r.stk_name,
+  const issues: Issue[] = issueRows.map((r) => {
+    const x = r as typeof r & { stk_outturn?: string; stk_grade?: string; stk_location?: string; stk_bags?: number; stk_pocketkg?: number; stk_addedtocount?: boolean };
+    return {
+    id: r.stk_issueid,
+    ref: r.stk_name,
     category: label(Stk_issuesstk_category, r.stk_category) ?? "Other",
     site: siteCode.get(r._stk_site_value!) ?? "IBR",
     screen: r.stk_screen ?? "",
@@ -919,7 +922,12 @@ async function load(): Promise<MgmtData> {
     resolution: r.stk_resolution ?? undefined,
     linkedCause: label(Stk_issuesstk_linkedcause, r.stk_linkedcause) as RootCause | undefined,
     photo: photoOf.get(r.stk_issueid),
-  }));
+    lot: x.stk_outturn
+      ? { outturn: x.stk_outturn, grade: x.stk_grade ?? "", location: x.stk_location ?? "", bags: x.stk_bags ?? 0, pocketKg: x.stk_pocketkg ?? 0 }
+      : undefined,
+    addedToCount: x.stk_addedtocount ?? false,
+  };
+  });
 
   /* mapping: baskets, change requests */
   const [basketRows, changeRows, outturnRows] = await Promise.all([
@@ -1742,9 +1750,9 @@ async function photo(id: string) {
   return { mime: r.mimetype ?? "image/jpeg", base64: r.documentbody };
 }
 
-async function updateIssue(name: string, patch: Partial<Issue>) {
-  const id = ids.issue.get(name);
-  if (!id) throw new Error(`Problem report ${name} not found`);
+async function updateIssue(id: string, patch: Partial<Issue>) {
+  if (!id) throw new Error(`Problem report not found`);
+  const name = id;
   const fields: Record<string, unknown> = {};
   if (patch.status) fields.stk_status = code(Stk_issuesstk_status, patch.status);
   if (patch.resolution != null) fields.stk_resolution = patch.resolution;
@@ -2194,6 +2202,20 @@ async function importSubProducts(u: SubProductUpload, onProgress?: (done: number
   );
 }
 
+/** XBS lines of any import (by its IMP-… name), for the weekly forecast's opening/book comparison. */
+async function importLines(importName: string): Promise<XbsLine[]> {
+  const importId = ids.importId.get(importName);
+  if (!importId) return [];
+  const siteRows = (await all((o) => Stk_sitesService.getAll(o), { select: ["stk_siteid", "stk_code"] as never }, "read the warehouses")) as unknown as { stk_siteid: string; stk_code: string }[];
+  const siteCode = new Map<string, SiteCode>(siteRows.map((r) => [r.stk_siteid, r.stk_code as SiteCode]));
+  const xbs = await all(
+    (o) => Stk_xbslinesService.getAll(o),
+    { select: XBS_SELECT as never, filter: `_stk_import_value eq ${importId}`, orderBy: ["stk_rownumber asc"] },
+    "read XBS import lines",
+  );
+  return (xbs as unknown[]).map((r) => xbsLineOf(r as XbsRow, siteCode));
+}
+
 /* ---------- physical count from the old app (count-import.ts) ---------- */
 
 /** What the count import needs from Dataverse: the active stock take, its sites and XBS lots. */
@@ -2566,6 +2588,80 @@ async function importThirdPartyCount(upload: TPCountUpload): Promise<TPImportRes
     else if (res.success) created++;
   }
   return { warehouse: site, created, lots: upload.lines.length, notInXbs: matched.filter((m) => !m.lot).map((m) => m.l.outturn) };
+}
+
+/**
+ * Add a lot a counter reported as "not on the list" to the physical count, once a supervisor has sorted
+ * it. Creates a found count line at the reported location, then marks the report added so it drops off
+ * the pending list. Idempotent on the report id.
+ */
+async function addIssueLotToCount(issue: Issue): Promise<void> {
+  if (!issue.lot) throw new Error("This report has no lot details to add.");
+  if (issue.addedToCount) return;
+  const { take, siteRows, lots } = await countImportInputs();
+  if (label(Stk_stocktakesstk_status, take.stk_status) === "Completed") throw new Error(`${take.stk_name} is completed; nothing more can be added to its count.`);
+  const siteRow = siteRows.find((r) => r.stk_code === issue.site);
+  if (!siteRow) throw new Error(`There is no ${issue.site} warehouse in this stock take.`);
+  const st = ids.stockTakeId;
+  const up = (x: string) => x.trim().toUpperCase();
+  const lot = issue.lot;
+  const loc = up(lot.location) || "Found";
+  const now = take.stk_countdate ? `${take.stk_countdate}T12:00:00Z` : new Date().toISOString();
+  const clientId = `rep-${issue.id.slice(0, 8)}`;
+
+  const exists = ((await all((o) => Stk_countlinesService.getAll(o), { select: ["stk_countlineid"] as never, filter: `stk_clientid eq '${clientId}'` }, "check for an earlier add")) as unknown as unknown[]).length > 0;
+  if (!exists) {
+    // A reported lot is "not on the list", but match it to an XBS lot if one happens to exist.
+    const atSite = lots.filter((l) => l.site === issue.site && up(l.outturn) === up(lot.outturn));
+    const match = atSite.find((l) => up(l.grade) === up(lot.grade)) ?? atSite[0];
+    const packs = (await all((o) => Stk_packtypesService.getAll(o), { select: ["stk_packtypeid", "stk_kgperbag"] as never }, "read packing types")) as unknown as { stk_packtypeid: string; stk_kgperbag?: number }[];
+    const pack60 = packs.find((p) => Number(p.stk_kgperbag) === 60)?.stk_packtypeid;
+
+    const sheetName = `CS-FOUND-${issue.site}`;
+    const sheetRow = ((await all((o) => Stk_countsheetsService.getAll(o), { select: ["stk_countsheetid", "stk_name"] as never, filter: `_stk_stocktake_value eq ${st}` }, "read the count sheets")) as unknown as { stk_countsheetid: string; stk_name: string }[]).find((r) => r.stk_name === sheetName);
+    const sheetId = sheetRow
+      ? sheetRow.stk_countsheetid
+      : (unwrap(await Stk_countsheetsService.create({ stk_name: sheetName, statecode: 0, stk_status: code(Stk_countsheetsstk_status, "Submitted"), stk_submittedon: now, stk_countercomment: "Lots reported not on the list, sorted and added to the count.".slice(0, 2000), "stk_stocktake@odata.bind": bind("stk_stocktakes", st), "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid) } as never), `save ${sheetName}`) as unknown as { stk_countsheetid: string }).stk_countsheetid;
+
+    const stackRow = ((await all((o) => Stk_stacksService.getAll(o), { select: ["stk_stackid", "stk_name", "_stk_site_value"] as never, filter: `_stk_stocktake_value eq ${st}` }, "read the stacks")) as unknown as { stk_stackid: string; stk_name: string; _stk_site_value?: string }[]).find((r) => r.stk_name === loc && r._stk_site_value === siteRow.stk_siteid);
+    const stackId = stackRow
+      ? stackRow.stk_stackid
+      : (unwrap(await Stk_stacksService.create({ stk_name: loc, statecode: 0, stk_status: code(Stk_stacksstk_status, "Submitted"), stk_submittedon: now, "stk_submittedby@odata.bind": bind("systemusers", ids.me), stk_sitefinished: false, "stk_stocktake@odata.bind": bind("stk_stocktakes", st), "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid), "stk_countsheet@odata.bind": bind("stk_countsheets", sheetId) } as never), `save stack ${loc}`) as unknown as { stk_stackid: string }).stk_stackid;
+
+    const bags = Math.max(0, Math.round(lot.bags));
+    const pocketKg = Math.max(0, Number(lot.pocketKg) || 0);
+    const pocketBags = pocketKg > 0 ? 1 : 0;
+    const kg = Math.round((bags * 60 + pocketKg) * 100) / 100;
+    const res = await Stk_countlinesService.create({
+      stk_name: `${up(lot.outturn)} @ ${loc}`.slice(0, 60),
+      statecode: 0,
+      stk_clientid: clientId,
+      stk_outturn: up(lot.outturn),
+      stk_batch: match?.batch ?? `FOUND:${up(lot.outturn)}`,
+      stk_grade: (lot.grade || "").slice(0, 30),
+      stk_category: code(Stk_countlinesstk_category, "Current stock"),
+      stk_bags: bags,
+      stk_pocketbags: pocketBags,
+      stk_pocketkg: Math.round(pocketKg * 100) / 100,
+      stk_units: bags + pocketBags,
+      stk_kg: kg,
+      stk_bags60: Math.round((kg / 60) * 100) / 100,
+      stk_isfound: true,
+      stk_reason: code(Stk_countlinesstk_reason, "Bags moved here, not yet received in XBS"),
+      stk_isother: false,
+      stk_isblind: false,
+      stk_countedon: now,
+      stk_note: `Added from problem report ${issue.ref ?? issue.id} (${issue.by}).`.slice(0, 2000),
+      "stk_countsheet@odata.bind": bind("stk_countsheets", sheetId),
+      "stk_stack@odata.bind": bind("stk_stacks", stackId),
+      "stk_site@odata.bind": bind("stk_sites", siteRow.stk_siteid),
+      ...(pack60 ? { "stk_packtype@odata.bind": bind("stk_packtypes", pack60) } : {}),
+      ...(match ? { "stk_xbsline@odata.bind": bind("stk_xbslines", match.id) } : {}),
+    } as never);
+    if (!res.success && !isDuplicateKey(res.error)) unwrap(res, `add ${lot.outturn} to the count`);
+  }
+
+  unwrap(await Stk_issuesService.update(issue.id, { stk_addedtocount: true } as never), `mark ${issue.ref ?? issue.id} added`);
 }
 
 /** The XBS lots a third-party warehouse is expected to hold, for the manual "confirm what's present" entry. */
@@ -3001,6 +3097,7 @@ const writable: DataSource = {
   planCounts,
   importCounts,
   importThirdPartyCount,
+  addIssueLotToCount,
   thirdPartyExpected,
   planRecounts,
   importRecounts,
@@ -3022,6 +3119,7 @@ const writable: DataSource = {
   addDirectPurchase,
   addSignoff,
   viewStockTake,
+  importLines,
 };
 
 /** While a past stock take is being looked at (viewing), every action that writes is refused. */

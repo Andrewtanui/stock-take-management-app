@@ -57,7 +57,7 @@ export default function Issues() {
                 </span>
                 <span>{i.text}</span>
                 <span className="muted small">
-                  {i.id} · {i.by} · {site(i.site).short} · {i.screen} · {i.at}
+                  {i.ref ?? i.id} · {i.by} · {site(i.site).short} · {i.screen} · {i.at}
                 </span>
               </button>
             </li>
@@ -72,7 +72,7 @@ export default function Issues() {
               <Chip tone={TONE[it.status]}>{it.status}</Chip>
             </div>
             <p>{it.text}</p>
-            {it.photo && <PhotoButton id={it.photo} title={`${it.id} · ${it.category}`} />}
+            {it.photo && <PhotoButton id={it.photo} title={`${it.ref ?? it.id} · ${it.category}`} />}
             <p className="muted small">
               {it.by} · {site(it.site).name} · screen: {it.screen} · {it.at}
             </p>
@@ -113,7 +113,7 @@ export default function Issues() {
                   disabled={!reply.trim()}
                   onClick={() => {
                     store.updateIssue(it.id, { status: "Resolved", resolution: reply.trim() });
-                    store.flash(`${it.id} resolved. ${it.by} sees the reply in the app.`);
+                    store.flash(`${it.ref ?? it.id} resolved. ${it.by} sees the reply in the app.`);
                     setReply("");
                   }}
                 >
