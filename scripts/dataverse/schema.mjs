@@ -190,6 +190,7 @@ export const TABLES = [
       ["stk_contract", "Contract", s(20)],
       ["stk_origin", "Origin", s(60)], // e.g. Arabica Kenya
       ["stk_counterparty", "Counterparty", s(60)],
+      ["stk_account", "Account", s(20)], // Comtras "Acc.": K = stock position (BRIC), D = direct/dispatch
       ["stk_kg", "Kg", dec(2)],
     ],
     lookups: [["stk_stocktake", "Stock take", "stk_stocktake"]],

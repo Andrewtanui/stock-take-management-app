@@ -1,9 +1,10 @@
 // Reads the Comtras P526 report (BRIC's position: Inventory, Longs and Shorts per contract line)
 // exported to Excel. Pure apart from reading the file, so the totals can be tested.
 //
-// Finance's month-end "Total BRIC (Comtras)" is the Kenya stock position:
-// Arabica Kenya Inventory + Arabica Kenya Longs (August 2026: 62,060.70 + 2,631.07 = 64,691.77).
-// Other origins (e.g. Arabica Ethiopia) and Shorts are kept for audit but aren't part of it.
+// Finance's month-end "Total BRIC (Comtras)" is the Kenya stock position: Arabica Kenya Inventory +
+// Longs, on the stock account (Acc. "K"), excluding direct sales (Matchcode "DIRECT SAL…").
+// Other origins (e.g. Arabica Ethiopia), Shorts, the direct/dispatch account (Acc. "D") and direct
+// sales are kept for audit but aren't part of it. See kenyaClassifier for the three gates.
 
 export type ComtrasLineType = "Inventory" | "Longs" | "Short";
 
@@ -17,6 +18,12 @@ export interface ComtrasLine {
   bags60: number;
   kg: number;
   counterparty: string;
+  /**
+   * Comtras "Acc." — the account the line sits on. `K` = Ibero Kenya's own stock account (the BRIC
+   * position Finance reconciles); `D` = a direct/dispatch account (coffee committed out, not held
+   * stock). Blank for older exports that predate the column. See {@link isStockAccount}.
+   */
+  account: string;
 }
 
 export interface ComtrasUpload {
@@ -34,6 +41,14 @@ const ORIGIN_NAMES: Record<string, string> = { "1430": "Arabica Kenya", "1390": 
 const resolveOrigin = (raw: string) => (/[a-z]/i.test(raw) ? raw : ORIGIN_NAMES[raw] ?? raw);
 /** Arabica Kenya only — by name (older export) or by code 1430 (so data loaded before the re-import still reads). */
 const isKenyaOrigin = (o: string) => /kenya/i.test(o) || o.trim() === "1430";
+/**
+ * The Comtras stock account `K` (Ibero Kenya's own holdable position). Blank is treated as stock so
+ * snapshots loaded before the `Acc.` column existed still read (they then keep their old total until
+ * re-imported). Account `D` (direct/dispatch) and anything else is NOT the stock position.
+ */
+const isStockAccount = (a: string) => { const t = a.trim().toUpperCase(); return t === "" || t === "K"; };
+/** A direct-sale line (Matchcode "DIRECT SAL…") — committed out, so not part of the held BRIC position. */
+const isDirectSale = (counterparty: string) => /direct\s*sal/i.test(counterparty);
 
 /** One sheet's rows -> P526 lines, or null if the sheet isn't a P526 contract list. */
 export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
@@ -41,7 +56,7 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
   if (at < 0) return null;
   const h = rows[at].map(text);
   const col = (name: string) => h.indexOf(name);
-  const [ctr, type, qual, kgs, match] = ["Ctr.No.", "LineText", "QualCode", "kgs", "Matchcode"].map(col);
+  const [ctr, type, qual, kgs, match, acc] = ["Ctr.No.", "LineText", "QualCode", "kgs", "Matchcode", "Acc."].map(col);
   // Origin is a name ("Arabica Kenya") in the older export's "Variety" column, or a numeric code
   // (1430 = Arabica Kenya) in the Nov 2026 export's "Origin" column. Capture whichever is present.
   const origin = col("Variety") >= 0 ? col("Variety") : col("Origin");
@@ -65,20 +80,26 @@ export function parseP526(rows: Cell[][]): ComtrasLine[] | null {
       bags60: bags60 >= 0 ? num(r[bags60]) : num(r[kgs]) / 60,
       kg: num(r[kgs]),
       counterparty: text(r[match]),
+      account: acc >= 0 ? text(r[acc]) : "",
     });
   }
   return out;
 }
 
 /**
- * Classifies a P526 line as **Arabica Kenya** — strictly by origin (name "Arabica Kenya", or code 1430
- * for data loaded before the re-import). Other origins (Arabica Ethiopia = 1390/1391, etc.) are NOT
- * Kenya. The old quality-code fallback was dropped: Ethiopian lots share the same basket codes, so it
- * swept them into Kenya and overstated the BRIC (Nov 2026: longs read 23,102 vs the true ~5,522).
+ * Classifies a P526 line as part of the **Arabica Kenya BRIC position** Finance reconciles. Three gates:
+ *  1. origin is Arabica Kenya (name "Arabica Kenya", or code 1430 for data loaded before the re-import).
+ *     Other origins (Arabica Ethiopia = 1390/1391, etc.) are NOT Kenya. The old quality-code fallback
+ *     was dropped: Ethiopian lots share the same basket codes, so it swept them into Kenya and
+ *     overstated the BRIC (Nov 2026: longs read 23,102 vs the true ~5,523).
+ *  2. the line sits on the stock account `K` (see {@link isStockAccount}) — direct/dispatch account `D`
+ *     is committed out, not held stock (Nov 2026 Inventory: 374 bags on `D`).
+ *  3. it is not a direct sale (Matchcode "DIRECT SAL…") — committed out (Nov 2026 Inventory: 1,541 bags).
+ * Without gates 2–3 the Nov 2026 BRIC read 47,421 instead of the pivot's 45,502.
  * `kenyaCodes` is kept for call-site compatibility but no longer used.
  */
 export function kenyaClassifier(_lines: ComtrasLine[], _kenyaCodes?: Set<string>): (l: ComtrasLine) => boolean {
-  return (l) => isKenyaOrigin(l.origin);
+  return (l) => isKenyaOrigin(l.origin) && isStockAccount(l.account) && !isDirectSale(l.counterparty);
 }
 
 /** Finance's BRIC total and what goes into it. Pass the basket codes so a numeric-origin P526 reads. */

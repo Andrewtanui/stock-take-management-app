@@ -18,7 +18,7 @@ import { Stk_stacksstk_status } from "../generated/models/Stk_stacksModel";
 import { Stk_stocktakesstk_status } from "../generated/models/Stk_stocktakesModel";
 import { Stk_variancesstk_cause, Stk_variancesstk_state, Stk_variancesstk_suggestedcause } from "../generated/models/Stk_variancesModel";
 import { MATCH_TOLERANCE_KG } from "../shared/count-rules";
-import { parseZone } from "../shared/sections";
+import { hasLayout, parseZone, zoneInSection } from "../shared/sections";
 import { pickRecounter, type AllocCounter, type AllocRules, type Plan } from "./allocate";
 import { AUTO_DEFAULTS, planAutoDecisions, priorityFor, type AutoSettings, type AutoVariance } from "./auto-decide";
 import { closeCheck, l1Summary, type CloseCheck, type SummaryInput } from "./close-count";
@@ -271,7 +271,7 @@ export async function syncVariances(
   stacks: StackRow[],
   lines: LineRow[],
   siteIdOf: Map<SiteCode, string>,
-  thirdParty: Set<SiteCode>,
+  _thirdParty: Set<SiteCode>,
 ) {
   type Row = { stk_varianceid: string; stk_name: string; _stk_site_value?: string; _stk_stack_value?: string; stk_outturn?: string; stk_countedunits?: number; stk_expectedunits?: number; stk_countedkg?: number; stk_expectedkg?: number; stk_state?: number; _stk_countline_value?: string; stk_lotkey?: string; stk_suggestedcause?: number };
   const existing = await db.list<Row>("stk_variances", {
@@ -279,7 +279,6 @@ export async function syncVariances(
     filter: `_stk_stocktake_value eq ${ctx.stockTakeId}`,
   });
   const siteCodeOf = new Map([...siteIdOf.entries()].map(([k, v]) => [v, k]));
-  const stackName = new Map(stacks.map((s) => [s.stk_stackid, s.stk_name]));
   const stackId = (site: SiteCode, name: string) => stacks.find((s) => s._stk_site_value === siteIdOf.get(site) && s.stk_name === name)?.stk_stackid;
   const lineBatch = new Map(lines.map((l) => [l.stk_countlineid, l.stk_batch ?? ""]));
   // stk_lotkey is "<stock take id>|<draft key>" and unique in Dataverse, so two
@@ -288,7 +287,8 @@ export async function syncVariances(
   const keyOf = (v: Row) => {
     if (v.stk_lotkey?.startsWith(`${ctx.stockTakeId}|`)) return v.stk_lotkey.slice(ctx.stockTakeId.length + 1);
     const site = siteCodeOf.get(v._stk_site_value!)!;
-    return `${site}|${thirdParty.has(site) ? "" : (stackName.get(v._stk_stack_value!) ?? "")}|${lineBatch.get(v._stk_countline_value!) ?? v.stk_outturn ?? ""}`;
+    // Keyed bay-independently (site||batch), matching variance-rules.ts — the stack segment is blank.
+    return `${site}||${lineBatch.get(v._stk_countline_value!) ?? v.stk_outturn ?? ""}`;
   };
   const byKey = new Map(existing.map((v) => [keyOf(v), v]));
   const open = code(Stk_variancesstk_state, "Open");
@@ -463,13 +463,17 @@ export async function autoDecide(
   if (!vrows.length) return 0;
   const byId = new Map(vrows.map((r) => [r.stk_varianceid, r]));
   const recountState = code(Stk_variancesstk_state, "Recount sent");
+  // The lot key is bay-independent now, so take the bay a lot was counted at from the count facts.
+  const bayOfLot = new Map<string, string>();
+  for (const f of facts) if (f.stack && !bayOfLot.has(`${f.site}|${f.batch}`)) bayOfLot.set(`${f.site}|${f.batch}`, f.stack);
   const vs: AutoVariance[] = vrows.map((r) => {
     const key = r.stk_lotkey?.startsWith(`${ctx.stockTakeId}|`) ? r.stk_lotkey.slice(ctx.stockTakeId.length + 1) : "";
+    const site = siteCode.get(r._stk_site_value!) ?? "IBR";
     return {
       id: r.stk_varianceid,
       key,
-      site: siteCode.get(r._stk_site_value!) ?? "IBR",
-      stack: key.split("|")[1] ?? "",
+      site,
+      stack: bayOfLot.get(`${site}|${key.split("|")[2] ?? ""}`) ?? "",
       outturn: r.stk_outturn ?? "",
       expectedUnits: r.stk_expectedunits ?? 0,
       countedUnits: r.stk_countedunits ?? 0,
@@ -519,6 +523,27 @@ export async function autoDecide(
     return p ? { id, name: p.name, homeRows: p.homeRows, homeSite: p.homeSite, thirdPartyOk: p.thirdPartyOk } : { id, name: id, noProfile: true };
   });
   const open = allocation.openRecounts ?? {};
+  // Who is allocated to each Ibero bay in the live plan. A blind recount must go to a DIFFERENT counter
+  // who is actually AT that bay — a recounter sent from elsewhere re-finds the lot at other zones and
+  // double-counts it (the recurring over-count). If no other counter is at the bay, leave it for the
+  // supervisor rather than send a bad blind recount.
+  const assignRows = await db.list<{ _stk_counter_value?: string; stk_sections?: string; stk_rows?: string }>("stk_assignments", {
+    select: ["_stk_counter_value", "stk_sections", "stk_rows"],
+    filter: `_stk_stocktake_value eq ${ctx.stockTakeId}`,
+  });
+  const assignedTokens = new Map<string, string[]>();
+  for (const a of assignRows) {
+    if (!a._stk_counter_value) continue;
+    const toks = (a.stk_sections || a.stk_rows || "").split(",").map((t) => t.trim()).filter(Boolean);
+    assignedTokens.set(a._stk_counter_value, [...(assignedTokens.get(a._stk_counter_value) ?? []), ...toks]);
+  }
+  /** Counter ids allocated to this layout bay; null for a third-party site (no bay restriction there). */
+  const countersAtBay = (site: SiteCode, stack: string): Set<string> | null => {
+    if (!hasLayout(site) || !stack) return null;
+    const at = new Set<string>();
+    for (const [id, toks] of assignedTokens) if (toks.some((t) => zoneInSection(stack, t, site))) at.add(id);
+    return at;
+  };
   const recountNames = await db.list<{ stk_name: string }>("stk_recounts", { select: ["stk_name"], filter: `_stk_stocktake_value eq ${ctx.stockTakeId}` });
   let nextRecount = recountNames.reduce((m, r) => Math.max(m, Number(r.stk_name.replace(/\D/g, "")) || 0), 0);
   const exNames = await db.list<{ stk_name: string }>("stk_exceptions", { select: ["stk_name"] });
@@ -579,21 +604,31 @@ export async function autoDecide(
     } else if (a.act === "recount") {
       if (!r._stk_stack_value) continue; // no stack to send it to: leave for the supervisor
       const original = lineBy.get(r._stk_countline_value ?? "");
-      const pick = pickRecounter({ site: v.site, stack: v.stack, exclude: original ? [original] : [], counters, openRecounts: open, rules: allocation.rules, thirdParty });
-      const owner = pick?.id ?? original;
-      if (pick) open[pick.id] = (open[pick.id] ?? 0) + 1;
-      await decide(a.id, "Recount sent", a.cause, `Sent automatically for a blind recount${pick ? ` to ${pick.name}` : ""}: no rule explains the difference.`);
+      // Only a DIFFERENT counter who is allocated to this exact bay may do a blind recount.
+      const atBay = countersAtBay(v.site, v.stack);
+      const poolCounters = atBay ? counters.filter((c) => atBay.has(c.id)) : counters;
+      const pick = pickRecounter({ site: v.site, stack: v.stack, exclude: original ? [original] : [], counters: poolCounters, openRecounts: open, rules: allocation.rules, thirdParty });
+      if (!pick) {
+        // No other counter is at the bay → don't send a blind recount (it would re-find the lot at other
+        // zones and double-count). Leave it as a decision for the supervisor, who can send a targeted recount.
+        const d = v.countedUnits - v.expectedUnits;
+        await decide(a.id, "Open", a.cause, `${d > 0 ? "+" : ""}${d} units against XBS. No other counter is allocated to ${v.stack || "this bay"} for a blind recount, so it isn't recounted automatically — a recounter not at the bay re-finds the lot at other zones and double-counts. Supervisor to reconcile the zones or send a targeted recount of this bay.`);
+        decided++;
+        continue;
+      }
+      open[pick.id] = (open[pick.id] ?? 0) + 1;
+      await decide(a.id, "Recount sent", a.cause, `Sent automatically for a blind recount to ${pick.name} (allocated to ${v.stack}): no rule explains the difference.`);
       await db.create("stk_recounts", {
         stk_name: `R-${String(++nextRecount).padStart(3, "0")}`,
         statecode: 0,
         stk_outturn: v.outturn,
         stk_batch: v.key.split("|")[2] ?? v.outturn,
-        stk_why: `Count ${v.outturn} again from the bottom tier up. The earlier figure is hidden on purpose.`,
+        stk_why: `Count ${v.outturn} again at ${v.stack} only — the bay on your sheet. Count just that stack, not the outturn elsewhere; the earlier figure is hidden on purpose.`,
         stk_status: code(Stk_recountsstk_status, "Open"),
         "stk_stocktake@odata.bind": bind("stk_stocktakes", ctx.stockTakeId),
         "stk_stack@odata.bind": bind("stk_stacks", r._stk_stack_value),
         "stk_variance@odata.bind": bind("stk_variances", a.id),
-        ...(owner ? { "ownerid@odata.bind": bind("systemusers", owner) } : {}),
+        "ownerid@odata.bind": bind("systemusers", pick.id),
       });
     }
     decided++;
@@ -672,6 +707,8 @@ export async function addEvidence(db: Level1Db, ctx: Level1Ctx, sites: Site[]): 
   );
   const todo = exRows.filter((e) => e._stk_variance_value && !said.has(e.stk_exceptionid));
   if (!todo.length) return 0;
+  // The lot key no longer carries the bay, so resolve it from the variance's stored stack.
+  const bayName = new Map((await db.list<StackRow>("stk_stacks", { select: ["stk_stackid", "stk_name"], filter: st })).map((s) => [s.stk_stackid, s.stk_name]));
 
   const [take] = await db.list<{ stk_countdate?: string }>("stk_stocktakes", { select: ["stk_countdate"], filter: `stk_stocktakeid eq ${ctx.stockTakeId}` });
   const T = latestReport(tAll);
@@ -694,12 +731,13 @@ export async function addEvidence(db: Level1Db, ctx: Level1Ctx, sites: Site[]): 
   };
   let added = 0;
   for (const e of todo) {
-    const [v] = await db.list<{ stk_lotkey?: string; stk_outturn?: string; stk_grade?: string; stk_expectedkg?: number; stk_countedkg?: number }>("stk_variances", {
-      select: ["stk_lotkey", "stk_outturn", "stk_grade", "stk_expectedkg", "stk_countedkg"],
+    const [v] = await db.list<{ stk_lotkey?: string; stk_outturn?: string; stk_grade?: string; stk_expectedkg?: number; stk_countedkg?: number; _stk_stack_value?: string }>("stk_variances", {
+      select: ["stk_lotkey", "stk_outturn", "stk_grade", "stk_expectedkg", "stk_countedkg", "_stk_stack_value"],
       filter: `stk_varianceid eq ${e._stk_variance_value}`,
     });
     if (!v?.stk_lotkey) continue;
-    const [, site, stack, batch] = v.stk_lotkey.split("|");
+    const [, site, , batch] = v.stk_lotkey.split("|");
+    const stack = v._stk_stack_value ? (bayName.get(v._stk_stack_value) ?? "") : "";
     const siteName = sites.find((s) => s.code === site)?.name;
     if (!siteName || !stack) continue;
     const ev = weightLossEvidence(

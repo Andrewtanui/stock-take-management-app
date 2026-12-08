@@ -440,7 +440,7 @@ async function load(): Promise<MgmtData> {
   const comtrasRows = await all(
     (o) => Stk_comtraspositionsService.getAll(o),
     {
-      select: ["stk_name", "stk_basketcode", "stk_bags", "stk_kg", "stk_linetype", "stk_contract", "stk_origin", "stk_counterparty", "stk_source", "createdon", "_createdby_value"] as never,
+      select: ["stk_name", "stk_basketcode", "stk_bags", "stk_kg", "stk_linetype", "stk_contract", "stk_origin", "stk_counterparty", "stk_account", "stk_source", "createdon", "_createdby_value"] as never,
       filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}`,
     },
     "read the Comtras position",
@@ -635,12 +635,20 @@ async function load(): Promise<MgmtData> {
   const runner = viewing
     ? { runs: l1.runs, hubRuns: false, lastRun: undefined }
     : await level1Runner(hubDb, l1.runs).catch(() => ({ runs: l1.runs, hubRuns: true, lastRun: undefined }));
+  // Level-1 freeze: once a take's counting is done and its variances have been curated by hand
+  // (dedup, prune, moved-lot netting), a Hub load must NOT regenerate or re-decide them — a fresh
+  // engine pass diverges from the curated set. The setting "Level1Freeze" holds the take id(s) to
+  // freeze (a comma/space list, or "ALL"); while frozen the Hub reads Level 1 but never writes it.
+  // Reversible: clear the setting to let Level 1 run again (e.g. if the count is re-opened).
+  const freeze = (settingRows.find((s) => s.stk_name === "Level1Freeze")?.stk_value ?? "").trim();
+  const frozen = freeze === "ALL" || freeze.split(/[,\s]+/).filter(Boolean).includes(active.stk_stocktakeid);
+  const doLevel1 = runner.hubRuns && !frozen;
   // 100% (zero-out): the monthly stack-by-stack variance engine doesn't apply — coffee moved on
   // purpose, so comparing a lot to XBS at the stack it was counted on would flag every receive line.
   // The 100% reconciliation (receiver vs XBS by outturn) and the location-change list are reports.
   const is100 = ids.stockTakeType === "100% stock take";
   const drafts = is100 ? [] : draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
-  if (runner.hubRuns) await syncVariances(hubDb, ctx, drafts, stackRows as unknown as StackRow[], countRows as unknown as LineRow[], siteIdOf, thirdParty);
+  if (doLevel1) await syncVariances(hubDb, ctx, drafts, stackRows as unknown as StackRow[], countRows as unknown as LineRow[], siteIdOf, thirdParty);
 
   const allocation = await readAllocation(hubDb, active.stk_stocktakeid, settingRows, peopleRows, new Map([...ids.site.entries()].map(([c, id]) => [id, c])));
   allocation.openRecounts = openRecountsOf(recountRows as unknown as RecountRow[]);
@@ -649,12 +657,12 @@ async function load(): Promise<MgmtData> {
   const countComplete = countingComplete({ lines, stackRows: stackRows as unknown as StackRow[], emptySites, thirdParty, countLines: countRows.length });
   const xbsByOutturn = new Map<string, number>();
   for (const l of lines) if (l.o) xbsByOutturn.set(l.o.toUpperCase(), (xbsByOutturn.get(l.o.toUpperCase()) ?? 0) + l.u);
-  if (runner.hubRuns)
+  if (doLevel1)
     await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete, xbsByOutturn).catch((e: unknown) =>
       console.warn("Automatic variance decisions skipped:", e),
     );
   // Evidence on weight-loss exceptions from the XBS transfer and ticket reports, when loaded.
-  if (runner.hubRuns) await addEvidence(hubDb, ctx, sites).catch((e: unknown) => console.warn("Evidence on weight losses skipped:", e));
+  if (doLevel1) await addEvidence(hubDb, ctx, sites).catch((e: unknown) => console.warn("Evidence on weight losses skipped:", e));
 
   const [varianceRows, exceptionRows] = await Promise.all([
     all(
@@ -1779,7 +1787,7 @@ async function updateIssue(id: string, patch: Partial<Issue>) {
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
-type ComtrasRow = { stk_basketcode?: string; stk_bags?: number; stk_kg?: number; stk_linetype?: string; stk_contract?: string; stk_origin?: string; stk_counterparty?: string; stk_source?: string; createdon?: string; _createdby_value?: string };
+type ComtrasRow = { stk_basketcode?: string; stk_bags?: number; stk_kg?: number; stk_linetype?: string; stk_contract?: string; stk_origin?: string; stk_counterparty?: string; stk_account?: string; stk_source?: string; createdon?: string; _createdby_value?: string };
 function comtrasPosition(rows: ComtrasRow[], nm: (id?: string) => string) {
   const first = rows[0];
   return {
@@ -1794,6 +1802,7 @@ function comtrasPosition(rows: ComtrasRow[], nm: (id?: string) => string) {
       bags60: Number(r.stk_bags ?? 0),
       kg: Number(r.stk_kg ?? 0),
       counterparty: r.stk_counterparty ?? "",
+      account: r.stk_account ?? "",
     })),
   };
 }
@@ -2877,6 +2886,7 @@ async function importComtras(u: ComtrasUpload, onProgress?: (done: number, total
         stk_contract: l.contract.slice(0, 20),
         stk_origin: l.origin.slice(0, 60),
         stk_counterparty: l.counterparty.slice(0, 60),
+        stk_account: l.account.slice(0, 20),
         stk_source: u.file.slice(0, 200),
         "stk_stocktake@odata.bind": bind("stk_stocktakes", ids.stockTakeId),
       } as never),

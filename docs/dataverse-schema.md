@@ -321,16 +321,19 @@ stock take on the Hub's import page (`src/data/comtras-parse.ts`).
 | `stk_contract` | Text 20 | Comtras contract number (`Ctr.No.`) |
 | `stk_origin` | Text 60 | `Arabica Kenya`, `Arabica Ethiopia` |
 | `stk_counterparty` | Text 60 | Comtras matchcode (e.g. `NKG BERO I`, `IAC USA`) |
+| `stk_account` | Text 20 | Comtras `Acc.`: `K` = Ibero Kenya stock account (the held BRIC position), `D` = direct/dispatch account (committed out). Added 7 Dec 2026 |
 | `stk_basketcode` | Text 10 | Comtras quality code (`QualCode`). Matches our secondary basket codes where they're the same basket; 10057 and 10027 aren't in the mapping |
 | `stk_bags` | Decimal (2) | 60 kg bags |
 | `stk_kg` | Decimal (2) | |
 | `stk_snapshotdate` | Date | Load date |
 | `stk_source` | Text 200 | File name |
 
-**Finance's "Total BRIC (Comtras)"** = `Arabica Kenya` Inventory + Longs
-(August 2026: 62,060.70 + 2,631.07 = 64,691.77). Other origins and Shorts are kept
-but not part of it. The P526's 60 kg column is spelt differently between exports
-("60Kg Bags" / "60 Kgs Bag"); the parser accepts both.
+**Finance's "Total BRIC (Comtras)"** = `Arabica Kenya` Inventory + Longs **on the stock
+account `K`, excluding direct sales** (Matchcode `DIRECT SAL…`). Other origins, Shorts,
+the `D` (direct/dispatch) account and direct sales are kept but not part of it (Nov 2026:
+Inventory 39,983 + Longs 5,523 = 45,506, matching the P526 pivot's 45,502; counting all
+accounts and direct sales overstated it to 47,421). The P526's 60 kg column is spelt
+differently between exports ("60Kg Bags" / "60 Kgs Bag"); the parser accepts both.
 
 ### 7. `stk_basketmap` — Basket mapping (secondary → primary)
 | Column | Type | Notes |

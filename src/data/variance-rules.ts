@@ -100,7 +100,12 @@ export function draftVariances(
   siteShort: (s: SiteCode) => string,
   emptySites: EmptySite[] = [],
 ): VarianceDraft[] {
-  const lotKey = (site: SiteCode, stack: string, batch: string) => `${site}|${thirdParty.has(site) ? "" : stack}|${batch}`;
+  // A lot is one batch at one site, regardless of which bay it sits in. The stack segment is kept
+  // blank (as it always has been for third parties) so a lot's XBS lines and its counts share ONE key
+  // even when the coffee was counted at a different bay than XBS books it — the two no longer split
+  // into a "+ counted / expects 0" over and a "− counted 0 / expects N" short. The bay is carried on
+  // the draft (where it was counted) for targeting and the location note, not in the key.
+  const lotKey = (site: SiteCode, _stack: string, batch: string) => `${site}||${batch}`;
   const where = (l: XbsLine) => `${siteShort(l.wh)}${!thirdParty.has(l.wh) && l.z ? " " + l.z : ""}`;
 
   // Counted, by lot. Once a lot is recounted, only the latest recount's lines
@@ -111,19 +116,31 @@ export function draftVariances(
     const k = lotKey(c.site, c.stack, c.batch);
     counted.set(k, [...(counted.get(k) ?? []), c]);
   }
-  // Keep the latest recount round's lines — EXCEPT a recount that found nothing (0 units) does not
-  // supersede an earlier round that found stock: 0 means the recounter could not locate the lot (often
-  // sent to a counter who isn't in that area), not that the lot is gone. So use the latest round that
-  // found stock; only when every round is 0 is the lot treated as empty.
+  // Keep the latest recount round's lines — but PER BAY, not per lot. A blind recount is of one bay
+  // (stack), so it supersedes only that bay's earlier count, never the whole lot's other bays. Since
+  // the lot key is now bay-independent, a lot can hold several bays; superseding across the lot would
+  // wrongly drop the bays a recount didn't touch (e.g. a lot booked over 4 zones, one bay recounted,
+  // the other three discarded). EXCEPT a round that found nothing (0 units) does not supersede an
+  // earlier round that found stock: 0 means the recounter could not locate it here, not that it's gone.
   const rn = (x?: string) => Number((x ?? "").replace(/\D/g, "")) || 0; // 0 = the first (non-recount) count
   const roundUnits = (ls: CountFact[]) => ls.reduce((t, c) => t + c.units, 0);
   for (const [k, cs] of counted) {
     if (!cs.some((c) => c.recount)) continue;
-    const rounds = new Map<number, CountFact[]>();
-    for (const c of cs) rounds.set(rn(c.recount), [...(rounds.get(rn(c.recount)) ?? []), c]);
-    const order = [...rounds.keys()].sort((a, b) => b - a); // highest round first
-    const governing = order.find((r) => roundUnits(rounds.get(r)!) > 0) ?? order[0];
-    counted.set(k, rounds.get(governing)!);
+    const byBay = new Map<string, CountFact[]>();
+    for (const c of cs) byBay.set(c.stack, [...(byBay.get(c.stack) ?? []), c]);
+    const kept: CountFact[] = [];
+    for (const bayCs of byBay.values()) {
+      if (!bayCs.some((c) => c.recount)) {
+        kept.push(...bayCs);
+        continue;
+      }
+      const rounds = new Map<number, CountFact[]>();
+      for (const c of bayCs) rounds.set(rn(c.recount), [...(rounds.get(rn(c.recount)) ?? []), c]);
+      const order = [...rounds.keys()].sort((a, b) => b - a); // highest round first
+      const governing = order.find((r) => roundUnits(rounds.get(r)!) > 0) ?? order[0];
+      kept.push(...rounds.get(governing)!);
+    }
+    counted.set(k, kept);
   }
 
   // Which lots to judge: every expected lot on a submitted Ibero stack, and
@@ -175,30 +192,47 @@ export function draftVariances(
 
   const drafts: VarianceDraft[] = [];
   for (const k of judge) {
-    const [site, stackOrEmpty, batch] = k.split("|") as [SiteCode, string, string];
+    const [site, , batch] = k.split("|") as [SiteCode, string, string];
     const cs = counted.get(k) ?? [];
-    const expected = xbs.filter((l) => l.wh === site && l.b === batch && (thirdParty.has(site) || l.z === stackOrEmpty));
+    // Every XBS line of this lot at the site, across all bays (the lot is keyed bay-independently).
+    const expected = xbs.filter((l) => l.wh === site && l.b === batch);
     const head = expected[0];
     const mark = !cs.length ? emptyAt.get(site) : undefined;
     const skipped = mark?.notCounted ? mark : undefined;
     const empty = mark && !mark.finished && !mark.notCounted ? mark : undefined;
     const notFound = mark?.finished ? mark : undefined;
-    const stack = stackOrEmpty || cs[0]?.stack || mark?.stack || "";
+    // Target where it was counted (the physical truth); fall back to the XBS bay for a lot nobody found.
+    const stack = cs[0]?.stack || expected.find((l) => l.z)?.z || mark?.stack || "";
     const outturn = head?.o ?? cs[0]?.outturn ?? batch;
     const expectedUnits = expected.reduce((a, l) => a + l.u, 0);
     const expectedKg = expected.reduce((a, l) => a + l.kg, 0);
     const countedUnits = cs.reduce((a, c) => a + c.units, 0);
     const countedKg = cs.reduce((a, c) => a + c.kg, 0);
     const people = [...new Set(cs.map((c) => c.by))];
+    // A duplicate is two counters recording the SAME bay — not a lot genuinely split across bays (which
+    // now shares one lot key and nets together). So judge duplicates per bay, not per lot.
+    const perBay = new Map<string, Set<string>>();
+    for (const c of cs) (perBay.get(c.stack) ?? perBay.set(c.stack, new Set()).get(c.stack)!).add(c.by);
+    const dupAtBay = [...perBay.values()].some((by) => by.size > 1);
+    // Where XBS books this lot vs where it was actually counted — a location mismatch to note (and to fix
+    // in XBS), not a phantom over-count.
+    const xbsZones = [...new Set(expected.map((l) => l.z).filter(Boolean))] as string[];
+    const countZones = [...new Set(cs.map((c) => c.stack).filter(Boolean))];
+    const movedNote =
+      expected.length && countZones.length && xbsZones.length && !countZones.some((z) => xbsZones.includes(z))
+        ? ` Counted at ${countZones.join(", ")}; XBS books it at ${xbsZones.join(", ")} — correct the bay in XBS.`
+        : "";
 
-    // Nothing counted here and nothing in XBS here: no difference to reconcile. Several counters each
-    // recording 0 at a bay XBS holds nothing in (they looked at the wrong level and found nothing) is
-    // not a duplicate worth raising — and must not read as an accepted "match".
+    // Nothing counted and nothing in XBS for this lot: no difference to reconcile.
     if (countedUnits === 0 && expectedUnits === 0 && countedKg < MATCH_TOLERANCE_KG && !mark) continue;
 
-    if (people.length <= 1 && countedUnits === expectedUnits && Math.abs(countedKg - expectedKg) < MATCH_TOLERANCE_KG) continue;
+    // Quantity (and weight) match: a clean lot, including one simply sitting at a different bay than XBS
+    // books — nets to no difference, so it isn't a variance. (A same-bay double shows as dupAtBay below.)
+    if (!dupAtBay && countedUnits === expectedUnits && Math.abs(countedKg - expectedKg) < MATCH_TOLERANCE_KG) continue;
 
-    const elsewhere = xbs.filter((l) => l.o === outturn && !(l.wh === site && (thirdParty.has(site) || l.z === stackOrEmpty)));
+    // Same outturn in XBS but NOT as this lot here (another batch, or another site): a cross-location
+    // split / unposted transfer, kept for the not-in-XBS-here branches below.
+    const elsewhere = xbs.filter((l) => l.o === outturn && !(l.wh === site && l.b === batch));
     const elsewhereUnits = elsewhere.reduce((a, l) => a + l.u, 0);
     const elsewhereWhere = [...new Set(elsewhere.map(where))].slice(0, 3).join(", ");
     const d = countedUnits - expectedUnits;
@@ -214,15 +248,16 @@ export function draftVariances(
     } else if (empty) {
       cause = "Unposted gate-out";
       why = `${siteShort(site)} was reported empty by ${empty.by}${empty.at ? ` at ${empty.at}` : ""}: "${empty.reason}". XBS still has ${plural(expectedUnits, "unit")} of ${outturn} here. If the bags left before the count date, post the gate-out in XBS; if after, it's a timing difference.`;
-    } else if (people.length > 1) {
+    } else if (dupAtBay) {
       cause = "Duplicate entry";
-      why = `${people.join(" and ")} each counted this lot here (${cs.map((c) => `${c.units} units at ${c.at}`).join(", ")}). XBS expects ${expectedUnits}.`;
+      const bay = [...perBay.entries()].find(([, by]) => by.size > 1)?.[0] ?? cs[0]?.at;
+      why = `More than one counter recorded this lot at the same bay (${bay}): ${cs.map((c) => `${c.by} ${c.units} units at ${c.at}`).join(", ")}. XBS expects ${expectedUnits}.`;
     } else if (!expected.length && elsewhere.length) {
-      // The outturn is in XBS, just not on this stack: the lot was counted at a different zone than XBS
-      // records. A LOCATION MISMATCH (netting against the short at its XBS zone), not new/unposted stock.
+      // The outturn is in XBS, but NOT as this lot at this site — another batch, or another site. The
+      // bags counted here are the same coffee recorded elsewhere: an unposted transfer / cross-site split.
       cause = "Split lot";
-      why = `${outturn} isn't on this stack in XBS, but XBS has ${plural(elsewhereUnits, "unit")} of it at ${elsewhereWhere}. The ${countedUnits} units counted here are the same lot at a different location than XBS records — a location mismatch, not an unposted receipt (the lot is already in the books). Correct the location in XBS; it offsets the short at ${elsewhereWhere}.`;
-    } else if (!expected.length && (twin = typedTwin(site, stackOrEmpty, batch, outturn, countedUnits, countedKg))) {
+      why = `${outturn} isn't in XBS at ${siteShort(site)} as this lot, but XBS has ${plural(elsewhereUnits, "unit")} of it at ${elsewhereWhere}. The ${countedUnits} units counted here are the same coffee recorded elsewhere — a location mismatch, not an unposted receipt (the lot is already in the books). Correct the location in XBS; it offsets the short at ${elsewhereWhere}.`;
+    } else if (!expected.length && (twin = typedTwin(site, "", batch, outturn, countedUnits, countedKg))) {
       // The same bags at the same place under an outturn one or two characters off, which XBS has:
       // the lot typed twice (Aug 2026: KC8181 typed for KCS8181, 50 bags counted twice).
       cause = "Duplicate entry";
@@ -257,6 +292,7 @@ export function draftVariances(
       why = `${plural(d, "unit")} ${d < 0 ? "short" : "over"} with no matching movement, duplicate or split found. A blind recount will confirm it.`;
     }
 
+    why += movedNote;
     if (notFound) why = `Not found at ${siteShort(site)}: ${notFound.by} finished the site${notFound.at ? ` at ${notFound.at}` : ""} without counting this lot. ${why}`;
 
     drafts.push({

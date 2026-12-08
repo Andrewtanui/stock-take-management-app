@@ -72,7 +72,7 @@ export const priorityFor = (bags: number, s: Pick<AutoSettings, "highBags" | "lo
 
 export interface AutoVariance {
   id: string;
-  /** Draft key: `${site}|${stack or ""}|${batch}`. */
+  /** Draft key: `${site}||${batch}` — the lot, keyed bay-independently (see variance-rules.ts). */
   key: string;
   site: SiteCode;
   stack: string;
@@ -340,8 +340,10 @@ export function planAutoDecisions(
     add({ id: v.id, act: "recount", cause: v.cause, rule: "Blind recount", why: "" });
   }
 
-  // After a recount: compare the latest count round with the one before it.
-  const lotKey = (c: CountFact) => `${c.site}|${thirdParty.has(c.site) ? "" : c.stack}|${c.batch}`;
+  // After a recount: compare the latest count round with the one before it. Keyed bay-independently
+  // (site||batch), matching variance-rules.ts, so a recount that lands at a different bay still groups
+  // with the original round instead of looking like a new lot.
+  const lotKey = (c: CountFact) => `${c.site}||${c.batch}`;
   const rn = (x?: string) => Number((x ?? "").replace(/\D/g, "")) || 0;
   const rounds = new Map<string, Map<number, number>>();
   for (const c of counts) {
