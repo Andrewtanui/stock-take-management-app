@@ -28,7 +28,7 @@ import type { AllocationData } from "./source/types";
 import type { AllocationChange, AllocationRun, CounterProfile, CountRow, Dept, Exception, Priority, RootCause, Site, SiteCode, Variance, XbsLine } from "./types";
 import { EVIDENCE_MARK, weightLossEvidence } from "./transfer-evidence";
 import type { TransferLine, WeighTicket } from "./transfers-parse";
-import { draftVariances, type CountFact, type EmptySite } from "./variance-rules";
+import { draftVariances, gradeKey, type CountFact, type EmptySite } from "./variance-rules";
 import { siteResolver } from "./xbs-parse";
 
 /* ---------- how Level 1 reaches Dataverse ---------- */
@@ -273,9 +273,9 @@ export async function syncVariances(
   siteIdOf: Map<SiteCode, string>,
   _thirdParty: Set<SiteCode>,
 ) {
-  type Row = { stk_varianceid: string; stk_name: string; _stk_site_value?: string; _stk_stack_value?: string; stk_outturn?: string; stk_countedunits?: number; stk_expectedunits?: number; stk_countedkg?: number; stk_expectedkg?: number; stk_state?: number; _stk_countline_value?: string; stk_lotkey?: string; stk_suggestedcause?: number };
+  type Row = { stk_varianceid: string; stk_name: string; _stk_site_value?: string; _stk_stack_value?: string; stk_outturn?: string; stk_grade?: string; stk_countedunits?: number; stk_expectedunits?: number; stk_countedkg?: number; stk_expectedkg?: number; stk_state?: number; _stk_countline_value?: string; stk_lotkey?: string; stk_suggestedcause?: number };
   const existing = await db.list<Row>("stk_variances", {
-    select: ["stk_varianceid", "stk_name", "_stk_site_value", "_stk_stack_value", "stk_outturn", "stk_countedunits", "stk_expectedunits", "stk_countedkg", "stk_expectedkg", "stk_state", "_stk_countline_value", "stk_lotkey", "stk_suggestedcause"],
+    select: ["stk_varianceid", "stk_name", "_stk_site_value", "_stk_stack_value", "stk_outturn", "stk_grade", "stk_countedunits", "stk_expectedunits", "stk_countedkg", "stk_expectedkg", "stk_state", "_stk_countline_value", "stk_lotkey", "stk_suggestedcause"],
     filter: `_stk_stocktake_value eq ${ctx.stockTakeId}`,
   });
   const siteCodeOf = new Map([...siteIdOf.entries()].map(([k, v]) => [v, k]));
@@ -287,8 +287,8 @@ export async function syncVariances(
   const keyOf = (v: Row) => {
     if (v.stk_lotkey?.startsWith(`${ctx.stockTakeId}|`)) return v.stk_lotkey.slice(ctx.stockTakeId.length + 1);
     const site = siteCodeOf.get(v._stk_site_value!)!;
-    // Keyed bay-independently (site||batch), matching variance-rules.ts — the stack segment is blank.
-    return `${site}||${lineBatch.get(v._stk_countline_value!) ?? v.stk_outturn ?? ""}`;
+    // Keyed bay-independently and per grade (site||batch|grade), matching variance-rules.ts — the stack segment is blank.
+    return `${site}||${lineBatch.get(v._stk_countline_value!) ?? v.stk_outturn ?? ""}|${gradeKey(v.stk_grade)}`;
   };
   const byKey = new Map(existing.map((v) => [keyOf(v), v]));
   const open = code(Stk_variancesstk_state, "Open");

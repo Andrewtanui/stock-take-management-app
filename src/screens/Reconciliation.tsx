@@ -68,7 +68,7 @@ export default function Reconciliation() {
           <div className="stat-note">{compared ? `Target within ±${TARGET_PCT}% · on ${pct(totals.cover)} of XBS` : "Nothing counted and submitted yet"}</div>
         </div>
         <div className="stat">
-          <div className="stat-label">Net, 60 kg equivalents</div>
+          <div className="stat-label">Net (Finance basis)</div>
           <div className="stat-value">{compared ? signed(netEqWhole, 1) : "—"}</div>
           <div className="stat-note">
             Physical (Finance) vs XBS whole · gross {n(totals.grossWhole, 1)} · {n(totals.physicalPack, 1)} of {n(totals.xbsWholePack, 1)}

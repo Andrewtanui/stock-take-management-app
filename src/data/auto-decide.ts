@@ -37,7 +37,7 @@
 //   neither              -> back to the supervisor (a third count, or decide)
 
 import type { Dept, Priority, RootCause, SiteCode } from "./types";
-import { WRONG_LOT_MARK, type CountFact } from "./variance-rules";
+import { WRONG_LOT_MARK, gradeKey, type CountFact } from "./variance-rules";
 
 export interface AutoSettings {
   /** Master switch (setting AutoDecide). */
@@ -341,9 +341,9 @@ export function planAutoDecisions(
   }
 
   // After a recount: compare the latest count round with the one before it. Keyed bay-independently
-  // (site||batch), matching variance-rules.ts, so a recount that lands at a different bay still groups
-  // with the original round instead of looking like a new lot.
-  const lotKey = (c: CountFact) => `${c.site}||${c.batch}`;
+  // and per grade (site||batch|grade), matching variance-rules.ts, so a recount that lands at a different
+  // bay still groups with the original round instead of looking like a new lot.
+  const lotKey = (c: CountFact) => `${c.site}||${c.batch}|${gradeKey(c.grade)}`;
   const rn = (x?: string) => Number((x ?? "").replace(/\D/g, "")) || 0;
   const rounds = new Map<string, Map<number, number>>();
   for (const c of counts) {

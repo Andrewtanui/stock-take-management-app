@@ -26,7 +26,8 @@ export interface CountFact {
 }
 
 export interface VarianceDraft {
-  /** Stable identity: `${site}|${stack or ""}|${batch}`. */
+  /** Stable identity: `${site}||${batch}|${gradeKey}` — bay-independent, but one draft per grade
+   * of a batch so each grade nets within itself (matching the floor / XBS reconciliation). */
   key: string;
   site: SiteCode;
   stack: string;
@@ -45,6 +46,13 @@ export interface VarianceDraft {
 }
 
 const n = (x: number) => x.toLocaleString("en-GB", { maximumFractionDigits: 1 });
+
+/**
+ * The grade as it keys a lot: the primary grade only (before any " · " suffix), upper-cased and
+ * trimmed, so a count ("AA") and its XBS line ("AA") share one key while the two sides of a real
+ * multi-grade batch (AA vs PB) stay separate — the same granularity the floor reconciliation uses.
+ */
+export const gradeKey = (g?: string) => (g ?? "").split("·")[0].trim().toUpperCase();
 
 /**
  * A lot XBS took in within this many days (at the snapshot) is still settling
@@ -100,12 +108,15 @@ export function draftVariances(
   siteShort: (s: SiteCode) => string,
   emptySites: EmptySite[] = [],
 ): VarianceDraft[] {
-  // A lot is one batch at one site, regardless of which bay it sits in. The stack segment is kept
-  // blank (as it always has been for third parties) so a lot's XBS lines and its counts share ONE key
-  // even when the coffee was counted at a different bay than XBS books it — the two no longer split
+  // A lot is one batch-and-grade at one site, regardless of which bay it sits in. The stack segment is
+  // kept blank (as it always has been for third parties) so a lot's XBS lines and its counts share ONE
+  // key even when the coffee was counted at a different bay than XBS books it — the two no longer split
   // into a "+ counted / expects 0" over and a "− counted 0 / expects N" short. The bay is carried on
   // the draft (where it was counted) for targeting and the location note, not in the key.
-  const lotKey = (site: SiteCode, _stack: string, batch: string) => `${site}||${batch}`;
+  // Grade IS in the key: a batch booked across grades (e.g. AA and PB) nets within each grade, matching
+  // the XBS floor reconciliation — collapsing grades into one net hid a real per-grade short behind the
+  // other grade's over. A count's grade and its XBS line's grade are normalised the same way (gradeKey).
+  const lotKey = (site: SiteCode, batch: string, grade: string) => `${site}||${batch}|${gradeKey(grade)}`;
   const where = (l: XbsLine) => `${siteShort(l.wh)}${!thirdParty.has(l.wh) && l.z ? " " + l.z : ""}`;
 
   // Counted, by lot. Once a lot is recounted, only the latest recount's lines
@@ -113,7 +124,7 @@ export function draftVariances(
   const counted = new Map<string, CountFact[]>();
   for (const c of counts) {
     if (c.other) continue;
-    const k = lotKey(c.site, c.stack, c.batch);
+    const k = lotKey(c.site, c.batch, c.grade);
     counted.set(k, [...(counted.get(k) ?? []), c]);
   }
   // Keep the latest recount round's lines — but PER BAY, not per lot. A blind recount is of one bay
@@ -148,11 +159,11 @@ export function draftVariances(
   const judge = new Set<string>();
   const submitted = new Set(submittedStacks.map((s) => `${s.site}|${s.stack}`));
   for (const s of submittedStacks)
-    if (!thirdParty.has(s.site)) for (const l of xbs) if (l.wh === s.site && l.z === s.stack) judge.add(lotKey(l.wh, s.stack, l.b));
+    if (!thirdParty.has(s.site)) for (const l of xbs) if (l.wh === s.site && l.z === s.stack) judge.add(lotKey(l.wh, l.b, l.i));
   for (const [k, cs] of counted) if (cs.some((c) => submitted.has(`${c.site}|${c.stack}`))) judge.add(k);
   // A site reported empty or finished: every lot XBS has there is judged (not counted = 0).
   const emptyAt = new Map(emptySites.filter((e) => thirdParty.has(e.site)).map((e) => [e.site, e]));
-  for (const l of xbs) if (emptyAt.has(l.wh)) judge.add(lotKey(l.wh, "", l.b));
+  for (const l of xbs) if (emptyAt.has(l.wh)) judge.add(lotKey(l.wh, l.b, l.i));
 
   // A counted lot XBS has, at the same place, with the same units and weight and an outturn at most
   // two characters away: the twin of a lot XBS doesn't have.
@@ -190,12 +201,20 @@ export function draftVariances(
   };
   let likely: ReturnType<typeof likelyLot>;
 
+  // Grades present per batch at a site, on each side — to tell a genuine grade mismatch (same lot
+  // counted under grade X, XBS books it as grade Y) from an outturn that isn't in XBS at all.
+  const bkeyOf = (site: SiteCode, batch: string) => `${site}|${batch}`;
+  const xbsGradesByBatch = new Map<string, Set<string>>();
+  for (const l of xbs) (xbsGradesByBatch.get(bkeyOf(l.wh, l.b)) ?? xbsGradesByBatch.set(bkeyOf(l.wh, l.b), new Set()).get(bkeyOf(l.wh, l.b))!).add(gradeKey(l.i));
+  const countedGradesByBatch = new Map<string, Set<string>>();
+  for (const c of counts) if (!c.other && c.units > 0) (countedGradesByBatch.get(bkeyOf(c.site, c.batch)) ?? countedGradesByBatch.set(bkeyOf(c.site, c.batch), new Set()).get(bkeyOf(c.site, c.batch))!).add(gradeKey(c.grade));
+
   const drafts: VarianceDraft[] = [];
   for (const k of judge) {
-    const [site, , batch] = k.split("|") as [SiteCode, string, string];
+    const [site, , batch, grade] = k.split("|") as [SiteCode, string, string, string];
     const cs = counted.get(k) ?? [];
-    // Every XBS line of this lot at the site, across all bays (the lot is keyed bay-independently).
-    const expected = xbs.filter((l) => l.wh === site && l.b === batch);
+    // Every XBS line of this lot and grade at the site, across all bays (keyed bay-independently).
+    const expected = xbs.filter((l) => l.wh === site && l.b === batch && gradeKey(l.i) === grade);
     const head = expected[0];
     const mark = !cs.length ? emptyAt.get(site) : undefined;
     const skipped = mark?.notCounted ? mark : undefined;
@@ -239,6 +258,11 @@ export function draftVariances(
     const days = expected.map((l) => l.d).filter((x): x is number => typeof x === "number");
     const recentDays = days.length ? Math.min(...days) : undefined;
     const recent = recentDays !== undefined && recentDays <= RECENT_DAYS;
+    // Grades of THIS batch at THIS site on the other side: a genuine grade mismatch (same lot, counted
+    // under one grade, XBS books it as another) rather than an outturn missing from XBS. The over on one
+    // grade and the short on the other are two drafts that offset — exactly as the floor reconciliation shows.
+    const otherXbsGrades = [...(xbsGradesByBatch.get(bkeyOf(site, batch)) ?? [])].filter((g) => g && g !== grade);
+    const otherCountedGrades = [...(countedGradesByBatch.get(bkeyOf(site, batch)) ?? [])].filter((g) => g && g !== grade);
 
     let cause: RootCause;
     let why: string;
@@ -252,6 +276,11 @@ export function draftVariances(
       cause = "Duplicate entry";
       const bay = [...perBay.entries()].find(([, by]) => by.size > 1)?.[0] ?? cs[0]?.at;
       why = `More than one counter recorded this lot at the same bay (${bay}): ${cs.map((c) => `${c.by} ${c.units} units at ${c.at}`).join(", ")}. XBS expects ${expectedUnits}.`;
+    } else if (!expected.length && otherXbsGrades.length) {
+      // Same batch at the same site, but XBS books it under a different grade: a grade mismatch, not a
+      // missing lot. The bags counted under this grade offset the short on ${otherXbsGrades} below.
+      cause = "Mapping error";
+      why = `${countedUnits} units of ${outturn} were counted as grade ${grade || "—"}, but XBS books this lot at ${siteShort(site)} as grade ${otherXbsGrades.join("/")}. It looks like a grade mismatch: correct the grade on the count or in XBS — it offsets the short recorded against ${otherXbsGrades.join("/")}.`;
     } else if (!expected.length && elsewhere.length) {
       // The outturn is in XBS, but NOT as this lot at this site — another batch, or another site. The
       // bags counted here are the same coffee recorded elsewhere: an unposted transfer / cross-site split.
@@ -272,6 +301,11 @@ export function draftVariances(
     } else if (!expected.length) {
       cause = "Mapping error";
       why = `${outturn} isn't in XBS anywhere. Check the tag against the lots expected on this stack — it may be misread, or missing from XBS.`;
+    } else if (countedUnits === 0 && otherCountedGrades.length) {
+      // XBS books this grade, but the lot was counted under a different grade at the same site: the
+      // short here offsets the over on ${otherCountedGrades}. A grade mismatch, not a missing lot.
+      cause = "Mapping error";
+      why = `XBS has ${plural(expectedUnits, "unit")} of ${outturn} grade ${grade || "—"} at ${siteShort(site)}, but it was counted under grade ${otherCountedGrades.join("/")}. It looks like a grade mismatch: correct the grade — this short offsets the over recorded against ${otherCountedGrades.join("/")}.`;
     } else if (countedUnits === 0 && elsewhere.length) {
       cause = "Split lot";
       why = `Nothing found here, but XBS also has ${plural(elsewhereUnits, "unit")} of this outturn at ${elsewhereWhere}. The bags may be stacked there.`;
