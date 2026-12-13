@@ -113,6 +113,9 @@ export interface CountRow {
   role?: "dispatch" | "receive";
   /** A blind recount line; it replaces earlier lines for the same lot. */
   recount: boolean;
+  /** Which recount round this line is (1, 2, …); 0/absent = the original (non-recount) count. Used to
+   *  keep only the governing round when netting, so a superseded round isn't summed on top of it. */
+  recountRound?: number;
   /** Count sheet the line belongs to (its name). */
   sheet?: string;
   /** Dataverse Note id of the photo of the tag, if one was taken. */

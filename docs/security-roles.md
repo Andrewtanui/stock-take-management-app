@@ -28,6 +28,7 @@ Append/AppendTo follow automatically. Every user also needs the built-in **Basic
 | `stk_contractinvoice` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_shipment` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_directlot` 🔒 |  | R | R | R | R | R | R | CR | R | R |
+| `stk_auctionlot` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_xbsstuffing` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_subproduct` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_transferline` 🔒 |  | R | R | R | R | R | R | CR | R | R |

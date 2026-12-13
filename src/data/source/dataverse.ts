@@ -157,6 +157,8 @@ import type { XbsStuffing, XbsStuffingUpload } from "../xbs-shipped-parse";
 import { choiceOfType, parseScope, scopeJson, typeFromChoice } from "../scope";
 import { Stk_directlotsService } from "../../generated/services/Stk_directlotsService";
 import type { DirectLot, DirectUpload } from "../direct-parse";
+import { Stk_auctionlotsService } from "../../generated/services/Stk_auctionlotsService";
+import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
 import { IBKYF11_HubaskstheStockAssistantService } from "../../generated/services/IBKYF11_HubaskstheStockAssistantService";
 import { Stk_kpisnapshotsService } from "../../generated/services/Stk_kpisnapshotsService";
 import { Stk_kpisnapshotsstk_status } from "../../generated/models/Stk_kpisnapshotsModel";
@@ -538,6 +540,15 @@ async function load(): Promise<MgmtData> {
     console.warn("Direct purchase lots not read:", e);
     return [];
   })) as unknown as DirectRow[];
+  // Auction purchase lots loaded for this stock take, if any (the "Auction NN template" workbook).
+  const auctionRows = (await all(
+    (o) => Stk_auctionlotsService.getAll(o),
+    { select: AUCTION_SELECT as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}`, orderBy: ["stk_rownumber asc"] },
+    "read the auction purchase lots",
+  ).catch((e: unknown) => {
+    console.warn("Auction purchase lots not read:", e);
+    return [];
+  })) as unknown as AuctionRow[];
   const reconRows = await all(
     (o) => Stk_reconitemsService.getAll(o),
     { select: ["stk_reconitemid", "stk_name", "stk_kind", "stk_bags", "stk_inxbs", "stk_note", "createdon", "_createdby_value"] as never, filter: `_stk_stocktake_value eq ${active.stk_stocktakeid}`, orderBy: ["createdon asc"] },
@@ -1070,6 +1081,11 @@ async function load(): Promise<MgmtData> {
       .filter((r) => r.stk_status === openRecount)
       .map((r) => [`${r._stk_stack_value}|${r.stk_batch ?? ""}`, r.stk_name]),
   );
+  // Recount round per recount record (R-015 -> 15), so a count line carries which round it is and the
+  // bridge can keep only the governing round when netting (superseded rounds would double-count).
+  const recountRoundOf = new Map(
+    (recountRows as unknown as { stk_recountid: string; stk_name?: string }[]).map((r) => [r.stk_recountid, Number(String(r.stk_name ?? "").replace(/\D/g, "")) || 1]),
+  );
   const counts: CountRow[] = countRows.map((c) => {
     const x = c as typeof c & { stk_pocketkg?: number; stk_category?: number; stk_role?: number; _stk_recount_value?: string };
     ids.line.set(c.stk_countlineid, { stackId: c._stk_stack_value, outturn: c.stk_outturn ?? "", batch: c.stk_batch ?? "", counterId: c._createdby_value });
@@ -1094,6 +1110,7 @@ async function load(): Promise<MgmtData> {
       reason: label(Stk_countlinesstk_reason, c.stk_reason),
       role: label(Stk_countlinesstk_role, x.stk_role)?.toLowerCase() as "dispatch" | "receive" | undefined,
       recount: !!x._stk_recount_value,
+      recountRound: x._stk_recount_value ? (recountRoundOf.get(x._stk_recount_value) ?? 1) : 0,
       sheet: sheetName.get(c._stk_countsheet_value ?? ""),
       photo: photoOf.get(c.stk_countlineid),
     };
@@ -1201,6 +1218,7 @@ async function load(): Promise<MgmtData> {
     directLots: directRows.length
       ? { file: directRows[0].stk_source ?? "Direct purchases", at: stamp(directRows[0].createdon), by: nm(directRows[0]._createdby_value), lots: directRows.map(directLotOf) }
       : undefined,
+    auctionLots: auctionRows.map(auctionLotOf),
     level1: runner,
     allocation,
     governance,
@@ -2044,6 +2062,30 @@ const directLotOf = (r: DirectRow): DirectLot => ({
   receivedOn: r.stk_receivedon?.slice(0, 10),
 });
 
+const AUCTION_SELECT = [
+  "stk_rownumber", "stk_source", "stk_sale", "stk_saleno", "stk_outturn", "stk_grade", "stk_warehouse", "stk_mktagent",
+  "stk_bags", "stk_pocketkg", "stk_kg", "stk_quality", "stk_buyer", "createdon", "_createdby_value",
+];
+type AuctionRow = {
+  stk_rownumber?: number; stk_source?: string; stk_sale?: string; stk_saleno?: string; stk_outturn?: string; stk_grade?: string;
+  stk_warehouse?: string; stk_mktagent?: string; stk_bags?: number; stk_pocketkg?: number; stk_kg?: number; stk_quality?: string;
+  stk_buyer?: string; createdon?: string; _createdby_value?: string;
+};
+const auctionLotOf = (r: AuctionRow): AuctionPurchaseLot => ({
+  row: r.stk_rownumber ?? 0,
+  sale: r.stk_sale ?? "",
+  saleNo: r.stk_saleno ?? "",
+  outturn: r.stk_outturn ?? "",
+  grade: r.stk_grade ?? "",
+  warehouse: r.stk_warehouse ?? "",
+  mktAgent: r.stk_mktagent ?? "",
+  bags: Number(r.stk_bags ?? 0),
+  pocketKg: Number(r.stk_pocketkg ?? 0),
+  kg: Number(r.stk_kg ?? 0),
+  quality: r.stk_quality ?? "",
+  buyer: r.stk_buyer ?? "",
+});
+
 /** Direct purchase lots are a snapshot like the tracker: loaded once per stock take, never changed. */
 async function importDirectLots(u: DirectUpload, onProgress?: (done: number, total: number) => void) {
   if (!ids.stockTakeId || ids.stockTakeId === NO_STOCK_TAKE) throw new Error("Start the stock take first; the direct purchase lots are loaded for it.");
@@ -2088,6 +2130,52 @@ async function importDirectLots(u: DirectUpload, onProgress?: (done: number, tot
         if (!res.success && !isDuplicateKey(res.error)) {
           failed = true;
           unwrap(res, `save direct lot ${l.row}`);
+        }
+        onProgress?.(++done, u.lots.length);
+      }
+    }),
+  );
+}
+
+/* ---------- Auction purchase lots (the "Auction NN template" workbook) ---------- */
+
+// Create-only snapshot into stk_auctionlot, linked to the stock take (same resume/skip pattern as the
+// direct lots). Feeds the auction-in-dispatch reconciling rule from the actual purchase list.
+async function importAuctionLots(u: AuctionUpload, onProgress?: (done: number, total: number) => void) {
+  if (!ids.stockTakeId || ids.stockTakeId === NO_STOCK_TAKE) throw new Error("Start the stock take first; the auction purchase lots are loaded for it.");
+  const saved = (await all((o) => Stk_auctionlotsService.getAll(o), { select: ["stk_rownumber", "stk_source"] as never, filter: `_stk_stocktake_value eq ${ids.stockTakeId}` }, "check the auction purchase lots")) as unknown as { stk_rownumber?: number; stk_source?: string }[];
+  if (saved.length && (saved.length >= u.lots.length || saved.some((r) => r.stk_source !== u.file.slice(0, 200))))
+    throw new Error("Auction purchase lots are already loaded for this stock take. Snapshots are never re-imported or changed.");
+  const have = new Set(saved.map((r) => r.stk_rownumber));
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  let done = have.size;
+  let failed = false;
+  const queue = u.lots.filter((l) => !have.has(l.row));
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      for (let l = queue.shift(); l && !failed; l = queue.shift()) {
+        const res = await Stk_auctionlotsService.create({
+          stk_name: `${l.outturn} ${l.grade} · sale ${l.saleNo}`.slice(0, 100),
+          statecode: 0,
+          stk_rownumber: l.row,
+          stk_source: u.file.slice(0, 200),
+          stk_sale: l.sale.slice(0, 40),
+          stk_saleno: l.saleNo.slice(0, 10),
+          stk_outturn: l.outturn.slice(0, 20),
+          stk_grade: l.grade.slice(0, 20),
+          stk_warehouse: l.warehouse.slice(0, 60),
+          stk_mktagent: l.mktAgent.slice(0, 40),
+          stk_bags: r2(l.bags),
+          stk_pocketkg: r2(l.pocketKg),
+          stk_kg: r2(l.kg),
+          stk_units: l.bags + (l.pocketKg > 0 ? 1 : 0),
+          stk_quality: l.quality.slice(0, 60),
+          stk_buyer: l.buyer.slice(0, 60),
+          "stk_stocktake@odata.bind": bind("stk_stocktakes", ids.stockTakeId),
+        } as never);
+        if (!res.success && !isDuplicateKey(res.error)) {
+          failed = true;
+          unwrap(res, `save auction lot ${l.row}`);
         }
         onProgress?.(++done, u.lots.length);
       }
@@ -3104,6 +3192,7 @@ const writable: DataSource = {
   importTransfers,
   importSubProducts,
   importDirectLots,
+  importAuctionLots,
   planCounts,
   importCounts,
   importThirdPartyCount,

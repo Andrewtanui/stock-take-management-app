@@ -10,6 +10,7 @@ import XbsStuffingImport from "./XbsStuffingImport";
 import TransfersImport from "./TransfersImport";
 import SubProductsImport from "./SubProductsImport";
 import DirectImport from "./DirectImport";
+import AuctionImport from "./AuctionImport";
 import { Chip, Code, PageHead, ReadOnly, type Tone } from "../ui/kit";
 
 const STATUS: Record<string, Tone> = { Imported: "ok", Validated: "info", Failed: "crit", Superseded: "neutral" };
@@ -175,6 +176,7 @@ export default function Import() {
       <TransfersImport allowed={allowed} />
       <SubProductsImport allowed={allowed} />
       <DirectImport allowed={allowed} />
+      <AuctionImport allowed={allowed} />
 
       <section className="block">
         <h2 className="h3">Import history</h2>

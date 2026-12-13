@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronRight, Download, Info } from "lucide-react";
 import { basketLines, bricBridge, threeWay, type ReconInput, type ReconRow } from "../data/recon";
 import { exportStockTakeResults } from "../data/results-export";
+import { AFLOAT_DEFAULT, afloatShipments } from "../data/afloat";
 import BricBridge from "./BricBridge";
 import BricContracts from "./BricContracts";
 import AfloatPanel from "./AfloatPanel";
@@ -34,6 +35,15 @@ export default function Reconciliation() {
   const sbRow = secondary.find((s) => s.key === sb);
   const stockTake = store.stockTakes[0]?.title ?? "Stock take";
 
+  // Coffee afloat shipment detail (counted groups) for the export's "Coffee afloat" sheet, when the
+  // shipment tracker and 537 journal are loaded.
+  const afloatRows = (() => {
+    const sh = store.shipments, jr = store.contractJournal, cut = store.kpiCountDate;
+    if (!sh || !jr || !cut) return undefined;
+    const r = afloatShipments(sh.lines, jr.lines, cut, 2, store.xbsStuffing?.rows ?? []);
+    return r.rows.filter((row) => AFLOAT_DEFAULT.includes(row.group) && row.afloat > 0);
+  })();
+
   const downloadResults = () =>
     exportStockTakeResults({
       stockTake,
@@ -42,6 +52,7 @@ export default function Reconciliation() {
       lines: allLines(),
       counts: store.counts,
       comtras: store.comtras?.lines,
+      afloat: afloatRows,
       reconItems: store.reconItems,
       sites: SITES,
     }).then(

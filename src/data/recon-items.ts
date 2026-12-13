@@ -10,9 +10,10 @@
 //    longs. Aug: AGL 773.21 (exact).
 // 2. A grade not found whose outturn was counted a bag or more over under another grade: the
 //    same coffee entered under the wrong grade - a count error (6).
-// 3. Lot from the latest auction sale not found at a third party: sold, not yet delivered or
-//    collected. Aug: Sale 37 1,719.78 = Finance's 1,663.57 plus two AGL cases she split out by
-//    hand (in Maxa 23.55, broker's account 32.67).
+// 3. Lot from a recent auction sale (the latest AUCTION_DISPATCH_SALES distinct sales — "during +
+//    previous" stock take) not found at a third party: auction stock in dispatch, delivered/collected
+//    around the count. Checked before the generic "third party not counted" so it isn't swept there.
+//    Aug: Sale 37 1,719.78. Nov 2026: AGL sales 7 (300.8) + 8 (25.7) ≈ Finance's 318.
 // 4. Blocked lot of LARGE bags or more not found: XBS still holds stock that is gone - an XBS data
 //    correction. Aug and Sep: 19IM0001 29.57 (Finance 30).
 // 5. Blocked lot under LARGE bags not found: residues - short weights. Aug 16.70 (Finance 17.65).
@@ -28,7 +29,7 @@ import type { CountRow, SiteCode, Variance, XbsLine } from "./types";
 /** Bags at or above which a blocked lot not found is a data correction, not short weight. */
 export const LARGE = 5;
 
-export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Sale not delivered" | "Moved / booked elsewhere" | "Processing / posting timing" | "Unposted receipt" | "Weight loss claim" | "Data correction" | "Short weights" | "Duplicate physical count" | "Counted, not in XBS" | "Count error";
+export type CountItemKind = "Third party not counted" | "Direct sale not counted" | "Auction in dispatch" | "Moved / booked elsewhere" | "Split lot — part not located" | "Processing / posting timing" | "Unposted receipt" | "Weight loss claim" | "Data correction" | "Short weights" | "Duplicate physical count" | "Counted, not in XBS" | "Count error";
 
 // Respect the Level 1 decision: a lot whose net variance already carries one of these settled causes
 // is explained, so it is filed under its own line, never the unexplained "count error" catch-all.
@@ -56,6 +57,12 @@ export interface CountItem {
 
 /** Days in stock up to which a direct-sale lot not found counts as received after the count. Aug: 1-4 days. */
 export const RECENT_DAYS = 7;
+
+/** Recent auction sales still in dispatch (delivered/collected around the count). Auctions are weekly,
+ *  so ~4 a month: the latest N distinct sales ≈ "during + just before" the stock take. Third-party
+ *  lots from these, not counted, are in dispatch, not a plain third-party miss. (Nov 2026: AGL sales
+ *  7 + 8 were in dispatch; a 4-sale window covers a full count month.) */
+export const AUCTION_DISPATCH_SALES = 4;
 
 /** Auction sale or direct sale in a batch number: "2025/2026-37-6723-KARII" -> "37", "…-DS10282-8-THIMU" -> "DS10282". */
 export function saleOf(batch: string) {
@@ -91,7 +98,24 @@ interface Lot {
  * The count's reconciling items. `variances` = the lot differences from Level 1 (all states: a lot
  * still open is still a difference); `lines` = the stock take's XBS snapshot; `thirdParty` = codes.
  */
-export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: Set<SiteCode>, counts: CountRow[] = []): CountItem[] {
+/** Minimal shape of an auction purchase lot (from the "Auction NN template" workbook) the bridge uses:
+ *  which lot, at which third-party warehouse, bought at which sale. Warehouse is the raw string, e.g.
+ *  "AGL--TEMP-0-0"; the site is matched by the third-party code it contains. */
+export interface AuctionRecentLot {
+  warehouse: string;
+  outturn: string;
+  grade: string;
+  /** Sale as written, e.g. "2026/2027-8". */
+  sale: string;
+}
+
+/** Crop year + sale as one sortable number, from the auction sale string "2026/2027-8" -> 2026008. */
+const auctionRank = (sale: string) => {
+  const m = sale.match(/^(\d{4})\/\d{4}-(\d+)/);
+  return m ? Number(m[1]) * 1000 + Number(m[2]) : undefined;
+};
+
+export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: Set<SiteCode>, counts: CountRow[] = [], auctionWindow = AUCTION_DISPATCH_SALES, auctionLots: AuctionRecentLot[] = []): CountItem[] {
   const xbs = new Map<string, XbsLine[]>();
   const byBatch = new Map<string, XbsLine[]>();
   for (const l of lines) {
@@ -103,6 +127,10 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
   // stack, so no "-" variance is raised there and the lot looks like a pure surplus.
   const xbsByLot = new Map<string, number>();
   for (const l of lines) xbsByLot.set(key(l.wh, l.o, l.i), (xbsByLot.get(key(l.wh, l.o, l.i)) ?? 0) + l.kg);
+  // Count by lot, for netting the whole lot. IMPORTANT: the caller must pass the SAME recount-resolved
+  // counts that byWarehouse uses for "Counted stock" (reports.ts currentCounts) — otherwise the two
+  // halves of the bridge net against different totals and the reconciling items can't tie to the
+  // difference. bridge-proposals resolves via currentCounts before calling; xbs-corrections passes none.
   const countByLot = new Map<string, number>();
   for (const c of counts) {
     if (c.other) continue; // other stock / sub-products are not XBS lots
@@ -124,10 +152,22 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
     if (v.cause) lot.causeKg.set(v.cause, (lot.causeKg.get(v.cause) ?? 0) + Math.abs((v.expectedKg ?? v.expected * 60) - (v.countedKg ?? v.counted * 60)));
     lots.set(k, lot);
   }
-  // The latest auction sale in the snapshot (newest crop year, highest sale): its lots are the ones
-  // still being delivered.
+  // Recent auction sales in the snapshot still in dispatch: the latest N distinct sales ("during +
+  // previous" stock take). Third-party lots from these, not counted, were being delivered/collected.
   const ranks = lines.map((l) => saleRank(l.b)).filter((r): r is number => r !== undefined);
-  const latest = ranks.length ? Math.max(...ranks) : undefined;
+  const inDispatch = new Set([...new Set(ranks)].sort((a, b) => b - a).slice(0, Math.max(1, auctionWindow)));
+  // Lots in the auction purchase list (the template) whose sale falls in the in-dispatch window: an
+  // authoritative signal for "recent auction at a third party", on top of the XBS batch's sale number
+  // (so a lot whose XBS batch doesn't carry a parseable sale is still caught). Warehouse -> site by the
+  // third-party code the warehouse string contains. An empty list has no effect (XBS-batch rule only).
+  const tpCodes = [...thirdParty];
+  const auctionRecent = new Set<string>();
+  for (const a of auctionLots) {
+    const rk = auctionRank(a.sale);
+    if (rk === undefined || !inDispatch.has(rk)) continue;
+    const wh = tpCodes.find((c) => up(a.warehouse).includes(c));
+    if (wh) auctionRecent.add(key(wh, a.outturn, a.grade));
+  }
 
   const groups = new Map<string, Omit<CountItem, "label"> & { sites: Set<string>; sale?: string }>();
   const add = (kind: CountItemKind, v: Lot, bags: number, batch?: string, sale?: string) => {
@@ -143,47 +183,94 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
   // the same outturn "not found" is most likely that coffee, entered under the wrong grade.
   const countedOtherGrade = new Set([...lots.values()].filter((v) => v.countedKg - v.expectedKg >= 60).map((v) => `${v.site}|${up(v.outturn)}`));
 
+  // Recent-auction third-party stock in dispatch — computed over the XBS snapshot, not just variance
+  // rows, so auction lots that were never counted AND never raised a variance are still caught. Each
+  // lot is netted against the whole count of its batch ACROSS ALL SITES, so stock that was in fact
+  // counted (on the third-party floor, or moved to and counted at Ibero) drops out instead of being
+  // re-booked. Only when a real count is present (proposal flow); xbs-corrections passes none and keeps
+  // the variance-row path below.
+  const auctionKeys = new Set<string>();
+  if (counts.length) {
+    const auc = new Map<string, { site: SiteCode; outturn: string; grade: string; batch: string; xbsKg: number }>();
+    for (const l of lines) {
+      if (!thirdParty.has(l.wh)) continue;
+      const rk = saleRank(l.b);
+      const recent = (rk !== undefined && inDispatch.has(rk)) || auctionRecent.has(key(l.wh, l.o, l.i));
+      if (!recent) continue;
+      const k = key(l.wh, l.o, l.i);
+      const e = auc.get(k) ?? { site: l.wh, outturn: l.o, grade: gradeOf(l.i), batch: l.b, xbsKg: 0 };
+      e.xbsKg += l.kg;
+      auc.set(k, e);
+    }
+    for (const [k, e] of auc) {
+      auctionKeys.add(k);
+      // Net against the whole count of this lot at this site (same key the rest of the engine uses).
+      // A lot moved to and counted at Ibero nets via its paired "counted, not in XBS" line in the bridge.
+      const net = (e.xbsKg - (countByLot.get(k) ?? 0)) / 60;
+      if (net >= 0.01) add("Auction in dispatch", { site: e.site, outturn: e.outturn, grade: e.grade, batch: e.batch, expectedKg: 0, countedKg: 0, causeKg: new Map() }, net, e.batch, saleOf(e.batch));
+    }
+  }
+
   for (const v of lots.values()) {
-    const bags = (v.expectedKg - v.countedKg) / 60;
-    const notFound = v.countedKg <= 0;
+    const vk = key(v.site, v.outturn, v.grade);
+    // Finance basis: book the WHOLE lot's difference (all bays/stacks) — whole XBS less the whole
+    // recount-resolved count — so a lot partly counted somewhere else contributes only its true net,
+    // never the one-sided per-bay variance row. This is what keeps the physical column equal to the
+    // per-warehouse XBS-vs-physical shortfall (so it lands on the same position as the XBS column).
+    // Without a real count (xbs-corrections passes none) fall back to the variance's own figure.
+    const bags = counts.length
+      ? ((xbsByLot.get(vk) ?? v.expectedKg) - (countByLot.get(vk) ?? v.countedKg)) / 60
+      : (v.expectedKg - v.countedKg) / 60;
+    // Found-ness is judged on the whole lot too: counted at ANY bay means found, so a lot found only
+    // at a different bay than XBS isn't treated as a short-weight / data-correction residue.
+    const notFound = (counts.length ? (countByLot.get(vk) ?? v.countedKg) : v.countedKg) <= 0;
     // Under a bag is weight, except a lot not found at all (residues are Finance's short weights).
     if (Math.abs(bags) < 0.01 || (Math.abs(bags) < 1 && !notFound)) continue;
+    if (auctionKeys.has(vk)) continue; // handled by the auction-in-dispatch pass (counts present)
     const ls = linesOf(v);
     const batch = ls[0]?.b;
     const sale = batch ? saleOf(batch) : undefined;
     const tp = thirdParty.has(v.site);
     const recent = ls.some((l) => typeof l.d === "number" && l.d <= RECENT_DAYS);
     const otherGrade = outturns.has(`${v.site}|${up(v.outturn)}`);
+    // Recent-auction stock at a third party, in dispatch (delivered/collected around the count — sales
+    // during + just before). Net against the WHOLE resolved count at that site, so a lot that was in
+    // fact counted (just raised as a per-bay variance) drops out instead of inflating the line. This is
+    // why the posted figure tracks the recount-resolved shortfall, not the raw variance. Checked first,
+    // so genuine in-dispatch stock isn't swept into "Third party not counted".
+    if (tp && ((batch && inDispatch.has(saleRank(batch) ?? -1)) || auctionRecent.has(vk))) {
+      // `bags` is already the whole-lot net, so a lot counted on the floor (or moved to Ibero) drops out.
+      if (bags >= 0.01) add("Auction in dispatch", v, bags, batch, sale);
+      continue;
+    }
     if (v.notCounted) {
-      add("Third party not counted", v, bags, batch);
+      // Whole-lot net: a lot counted at another bay nets to ~0 and drops out instead of leaking its
+      // per-bay "not found" side into "Third parties not counted".
+      if (Math.abs(bags) >= 0.01) add("Third party not counted", v, bags, batch);
       continue;
     }
     // Already explained at Level 1: file the lot under its settled cause, not the count-error catch-all.
     const dominant = [...v.causeKg].sort((a, b) => b[1] - a[1])[0]?.[0];
     const mapped = dominant ? CAUSE_BUCKET[dominant] : undefined;
     if (mapped) {
-      // A moved / split lot usually shows only its "+" side as a variance (counted where found); its
-      // XBS balance sits at a combined zone with no stack, so the "-" side is never raised. Net the
-      // lot over the whole XBS snapshot and the whole count, so the two sides cancel; near-zero nets
-      // (the coffee is accounted for, just mis-located in XBS) then drop out instead of inflating.
-      let mbags = bags;
-      if (mapped === "Moved / booked elsewhere" && counts.length) {
-        const k = key(v.site, v.outturn, v.grade);
-        mbags = ((xbsByLot.get(k) ?? v.expectedKg) - (countByLot.get(k) ?? v.countedKg)) / 60;
-      }
-      if (Math.abs(mbags) >= 0.01) add(mapped, v, mbags, batch);
+      // `bags` is the whole-lot net already, so a lot whose "-" XBS balance sits at a combined zone with
+      // no stack (the "+" side only was raised) nets both sides and a mis-located lot drops to ~0.
+      // A moved/split lot that nets to ~0 is accounted for (just mis-located in XBS) and dropped out
+      // above. Any residual that remains was NOT found anywhere, so it is not a plain relocation — it is
+      // a split lot whose balance isn't located; list it on its own "split lot — part not located" line
+      // (bay mismatch + a short part) for a recount/verify, not buried in "moved" or "count error".
+      if (Math.abs(bags) >= 0.01) add(mapped === "Moved / booked elsewhere" ? "Split lot — part not located" : mapped, v, bags, batch);
       continue;
     }
     if (!ls.length || v.expectedKg <= 0) add(otherGrade ? "Count error" : "Counted, not in XBS", v, bags, v.batch);
     // A direct-sale lot that arrived days ago was not there to count: that beats a grade mix-up.
     else if (notFound && tp && sale?.startsWith("DS") && recent) add("Direct sale not counted", v, bags, batch);
     else if (notFound && countedOtherGrade.has(`${v.site}|${up(v.outturn)}`)) add("Count error", v, bags, batch);
-    else if (notFound && tp && latest !== undefined && saleRank(batch!) === latest) add("Sale not delivered", v, bags, batch, sale);
     else if (notFound && ls.some((l) => l.bl)) add(bags >= LARGE ? "Data correction" : "Short weights", v, bags, batch);
     else add("Count error", v, bags, batch);
   }
 
-  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Sale not delivered", "Moved / booked elsewhere", "Processing / posting timing", "Unposted receipt", "Weight loss claim", "Data correction", "Short weights", "Duplicate physical count", "Counted, not in XBS", "Count error"];
+  const ORDER: CountItemKind[] = ["Third party not counted", "Direct sale not counted", "Auction in dispatch", "Moved / booked elsewhere", "Split lot — part not located", "Processing / posting timing", "Unposted receipt", "Weight loss claim", "Data correction", "Short weights", "Duplicate physical count", "Counted, not in XBS", "Count error"];
   return ORDER.flatMap((kind) => {
     const g = groups.get(kind);
     if (!g || Math.abs(g.bags) < 0.01) return [];
@@ -193,14 +280,16 @@ export function countItems(variances: Variance[], lines: XbsLine[], thirdParty: 
         ? `Third parties not counted (${where})`
         : kind === "Direct sale not counted"
         ? `Direct-sale lots not counted, received after the count (${where})`
-        : kind === "Sale not delivered"
-          ? `Sale ${g.sale} not delivered (${where})`
+        : kind === "Auction in dispatch"
+          ? `Auction stock not counted — in dispatch, sale(s) ${[...new Set(g.lots.map((l) => saleOf(l.batch ?? "")).filter(Boolean))].sort((a, b) => Number(a) - Number(b)).join(", ")} (${where})`
           : kind === "Moved / booked elsewhere"
             ? `Moved / booked elsewhere (${where})`
+          : kind === "Split lot — part not located"
+            ? `Split lot — part not located, to verify (${where})`
           : kind === "Processing / posting timing"
             ? `In processing / posting timing (${where})`
           : kind === "Unposted receipt"
-            ? `Unposted receipts — on floor, not yet in XBS (${where})`
+            ? `Physical surplus over XBS (${where})`
           : kind === "Weight loss claim"
             ? `Weight-loss claims (${where})`
           : kind === "Data correction"

@@ -26,6 +26,7 @@ const READ_ALL_MGMT = {
   stk_contractinvoice: "R",
   stk_shipment: "R",
   stk_directlot: "R",
+  stk_auctionlot: "R",
   stk_xbsstuffing: "R",
   stk_subproduct: "R",
   stk_transferline: "R",
@@ -175,6 +176,7 @@ export const ROLES = [
       stk_contractinvoice: "CR",
       stk_shipment: "CR",
       stk_directlot: "CR",
+      stk_auctionlot: "CR",
       stk_xbsstuffing: "CR",
       stk_subproduct: "CR",
       stk_transferline: "CR",
@@ -210,4 +212,4 @@ export const ROLES = [
 ];
 
 /** Tables whose rows must never be changed once created. Checked by create-roles.mjs. */
-export const LOCKED = ["stk_xbsline", "stk_zone", "stk_comtrasposition", "stk_contractinvoice", "stk_shipment", "stk_directlot", "stk_xbsstuffing", "stk_comment", "stk_subproduct", "stk_transferline", "stk_weighticket"];
+export const LOCKED = ["stk_xbsline", "stk_zone", "stk_comtrasposition", "stk_contractinvoice", "stk_shipment", "stk_directlot", "stk_auctionlot", "stk_xbsstuffing", "stk_comment", "stk_subproduct", "stk_transferline", "stk_weighticket"];

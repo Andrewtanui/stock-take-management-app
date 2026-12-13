@@ -19,7 +19,8 @@ import { kenyaClassifier, type ComtrasLine } from "./comtras-parse";
 import type { ContractLine } from "./contracts-parse";
 import type { ShipmentLine } from "./shipments-parse";
 import type { XbsStuffing } from "./xbs-shipped-parse";
-import { countItems, type CountItemKind } from "./recon-items";
+import { countItems, type CountItemKind, type AuctionRecentLot } from "./recon-items";
+import { currentCounts } from "./reports";
 import { compareSubProducts } from "./subproducts";
 import type { SubProductRow } from "./subproducts-parse";
 import type { CountRow, ReconItem, Site, Variance, XbsLine } from "./types";
@@ -63,6 +64,9 @@ export interface ProposalInput {
   afloat?: { groups: AfloatGroup[]; months: number };
   /** Auction allocation lots (Sale N bought, with invoice/posting date). */
   auctions?: AuctionLot[];
+  /** Auction purchase lots (the "Auction NN template" workbook) loaded for the take; refine which
+   *  third-party lots are recent-auction-in-dispatch. Empty => the XBS batch-sale heuristic only. */
+  auctionLots?: AuctionRecentLot[];
   /** Days-before-count window for "recent auction, not yet delivered" (setting PurchaseInTransitDays). */
   purchaseInTransitDays?: number;
   /** Basket mapping codes, so a numeric-origin P526 is still read as Kenya (see kenyaClassifier). */
@@ -79,8 +83,9 @@ export const LABELS = {
 const ALIKE: Record<CountItemKind, RegExp> = {
   "Third party not counted": /not counted|too little/i,
   "Direct sale not counted": /\bDS\s?\d/i,
-  "Sale not delivered": /\bsale\b|\bS_?\d+\b/i,
-  "Moved / booked elsewhere": /moved|relocat|split|booked elsewhere/i,
+  "Auction in dispatch": /\bsale\b|\bS_?\d+\b|auction|dispatch|delivered post/i,
+  "Moved / booked elsewhere": /moved|relocat|booked elsewhere/i,
+  "Split lot — part not located": /split|part not (located|found)|not located/i,
   "Processing / posting timing": /processing|posting timing|milled|work.?in.?process|\bWIP\b/i,
   "Unposted receipt": /unposted|not yet (in|booked)|on floor/i,
   "Weight loss claim": /weight.?loss|claim/i,
@@ -133,9 +138,11 @@ export function bridgeProposals(p: ProposalInput): Proposal[] {
     }
   }
 
-  // The count's items: each lot's difference against XBS, sorted by Finance's rules.
+  // The count's items: each lot's difference against XBS, sorted by Finance's rules. Resolve recounts
+  // with the SAME function byWarehouse uses for "Counted stock" (currentCounts), so the reconciling
+  // items net against the identical count total — the two bridge columns then tie to the same position.
   const thirdParty = new Set(p.sites.filter((x) => x.thirdParty).map((x) => x.code));
-  const items = countItems(p.variances, p.lines, thirdParty, p.counts ?? []);
+  const items = countItems(p.variances, p.lines, thirdParty, currentCounts(p.counts ?? [], thirdParty), undefined, p.auctionLots ?? []);
   const ds = items.find((i) => i.kind === "Direct sale not counted");
 
   // Kenyan longs: contracted coffee BRIC holds as Longs (Kenya lines of the P526), less the

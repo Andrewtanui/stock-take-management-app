@@ -15,6 +15,7 @@ import type { XbsStuffingUpload } from "./xbs-shipped-parse";
 import type { SubProductUpload } from "./subproducts-parse";
 import type { CountImportPlan, CountPreview, ImportOptions } from "./count-import";
 import type { DirectUpload } from "./direct-parse";
+import type { AuctionUpload, AuctionPurchaseLot } from "./auction-purchases-parse";
 import type { ComtrasPosition, ContractJournal, DirectLots, ShipmentTracker, SubProductSet, TPExpectedLot, TPImportResult, XbsStuffingSet } from "./source/types";
 import type { TPCountUpload } from "./thirdparty-parse";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -107,6 +108,7 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
   const [transferReports, setTransferReports] = useState<TransferReport[] | undefined>(data.transferReports);
   const [subProducts, setSubProducts] = useState<SubProductSet | undefined>(data.subProducts);
   const [directLots, setDirectLots] = useState<DirectLots | undefined>(data.directLots);
+  const [auctionLots] = useState<AuctionPurchaseLot[]>(data.auctionLots ?? []);
   const [reconItems, setReconItems] = useState<ReconItem[]>(data.reconItems ?? []);
   const [comments, setComments] = useState<ThreadComment[]>(data.comments ?? []);
   const [allocation, setAllocation] = useState<AllocationData>(
@@ -252,6 +254,7 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     subProductAgeDays: data.subProductAgeDays,
     /** Trading's direct purchase lots loaded for the active stock take. */
     directLots,
+    auctionLots,
     /** Whether counting is finished; Level 1 closes on its own (close-count.ts). */
     countClose: data.countClose,
     /** Who runs Level 1 (Hub or the server engine) and the engine's last finished run. */
@@ -582,6 +585,25 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
         .catch((e: unknown) => {
           console.error(e);
           flash(`Couldn't load the direct purchase lots. ${e instanceof Error ? e.message : ""}`.trim());
+          return false;
+        });
+    },
+    /** Loads the auction purchase lots (the "Auction NN template" workbook) for the active stock take. */
+    importAuctionLots(upload: AuctionUpload, onProgress?: (done: number, total: number) => void) {
+      if (!source.importAuctionLots) {
+        flash("Auction purchase lots are loaded into Dataverse; this preview has nowhere to keep them.");
+        return Promise.resolve(false);
+      }
+      return source
+        .importAuctionLots(upload, onProgress)
+        .then(() => {
+          log("Auction purchases", upload.file, `Loaded ${upload.lots.length} auction purchase lots (sale ${upload.sale})`);
+          flash(`Auction purchase lots loaded: ${upload.lots.length} lots.`);
+          return true;
+        })
+        .catch((e: unknown) => {
+          console.error(e);
+          flash(`Couldn't load the auction purchase lots. ${e instanceof Error ? e.message : ""}`.trim());
           return false;
         });
     },

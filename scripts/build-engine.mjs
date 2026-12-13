@@ -19,18 +19,24 @@ const inline = {
   },
 };
 
-const out = resolve(root, "engine/dist/stk-level1.mjs");
-await build({
-  entryPoints: [resolve(root, "src/engine/stk-level1.ts")],
-  outfile: out,
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  target: "node20",
-  minify: true,
-  legalComments: "none",
-  plugins: [inline],
-  banner: { js: "// stk-level1 · IBKY Stock Take Level 1 engine · built from the Hub's src/data/level1.ts. Do not edit; rebuild." },
-  logLevel: "warning",
-});
-console.log(`Built ${out}`);
+const targets = [
+  { entry: "src/engine/stk-level1.ts", out: "engine/dist/stk-level1.mjs", banner: "// stk-level1 · IBKY Stock Take Level 1 engine · built from the Hub's src/data/level1.ts. Do not edit; rebuild." },
+  { entry: "src/engine/stk-import.ts", out: "engine/dist/stk-import.mjs", banner: "// stk-import · IBKY Stock Take import worker · reuses the Hub's parsers. Do not edit; rebuild." },
+];
+for (const t of targets) {
+  const out = resolve(root, t.out);
+  await build({
+    entryPoints: [resolve(root, t.entry)],
+    outfile: out,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node20",
+    minify: true,
+    legalComments: "none",
+    plugins: [inline],
+    banner: { js: t.banner },
+    logLevel: "warning",
+  });
+  console.log(`Built ${out}`);
+}

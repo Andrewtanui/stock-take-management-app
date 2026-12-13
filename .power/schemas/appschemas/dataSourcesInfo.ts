@@ -136,6 +136,13 @@ export const dataSourcesInfo = {
     "dataSourceType": "Dataverse",
     "apis": {}
   },
+  "stk_auctionlots": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_auctionlotid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
   "stk_directpurchases": {
     "tableId": "",
     "version": "",

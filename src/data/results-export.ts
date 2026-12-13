@@ -5,9 +5,9 @@
 import writeXlsxFile, { type Cell, type Row as XRow } from "write-excel-file/browser";
 import { bricBridge, byWarehouse, type ReconInput } from "./recon";
 import { currentCounts } from "./reports";
-import type { ComtrasLine } from "./comtras-parse";
+import { isKenyaOrigin, resolveOrigin, type ComtrasLine } from "./comtras-parse";
+import type { AfloatShipment } from "./afloat";
 import type { CountRow, ReconItem, Site, SiteCode, XbsLine } from "./types";
-import { SLOGAN } from "../shared/brand";
 
 // ---- cell helpers ----
 const S = (v: unknown, o: Partial<Cell> = {}): Cell => (v === null || v === undefined || v === "" ? null : ({ value: String(v), type: String, ...o } as Cell));
@@ -28,6 +28,7 @@ export interface ResultsExportInput {
   lines: XbsLine[]; // the XBS snapshot (allLines)
   counts: CountRow[];
   comtras?: ComtrasLine[];
+  afloat?: AfloatShipment[]; // coffee-afloat shipments (counted groups) for the Coffee afloat sheet
   reconItems: ReconItem[];
   sites: Site[];
 }
@@ -44,21 +45,39 @@ export async function exportStockTakeResults(x: ResultsExportInput) {
   const bridge = bricBridge(x.input, x.reconItems);
   const recon = x.reconItems.filter((i) => i.kind === "Reconciling item");
 
+  // The Finance BRIC-reconciliation pack: five sheets in the layout of "F26 P09 Stocktake results.xlsx".
   const sheets: Sheet[] = [
-    generalStockSummaryView(x),
-    powerAppPhysicalCount(x, xbs60),
-    stockTakeResults(x, sites, recon, xbs60),
     bricReconciliation(x, bridge),
-    bricPivot(x),
-    physicalCount(x, xbs60),
-    xbsSheet(x, false),
-    xbsSheet(x, true),
-    currentSheet(x),
-    p526Sheet(x),
+    stockTakeResults(x, sites, recon, xbs60),
+    coffeeAfloat(x),
+    bricInventory(x),
+    bricLongs(x),
   ].filter(Boolean) as Sheet[];
 
   const file = `Stock take results - ${x.stockTake}`.replace(/[\\/:*?"<>|]/g, " ").slice(0, 120);
   await writeXlsxFile(sheets).toFile(`${file}.xlsx`);
+}
+
+// IBR + IBM are reported as one "IBERO EXPORT WAREHOUSE" line (Finance's layout); the rest stand alone.
+const SITE_DISPLAY: Record<string, string> = {
+  IBR: "IBERO EXPORT WAREHOUSE", IBM: "IBERO EXPORT WAREHOUSE", AGL: "AGL", KPCU: "NEW KPCU",
+  MCF: "MITCHEL COTTS FREIGHT KENYA LIMITED", MAXA: "MAXA AFRICA LOGISTICS LTD", KCCE: "KENYA CO-OPERATIVE COFFEE EXPORTERS",
+};
+const SITE_ORDER = ["AGL", "IBERO EXPORT WAREHOUSE", "KENYA CO-OPERATIVE COFFEE EXPORTERS", "MAXA AFRICA LOGISTICS LTD", "MITCHEL COTTS FREIGHT KENYA LIMITED", "NEW KPCU"];
+type MergedSite = { name: string; physical: number; xbsWhole: number; counted: boolean };
+/** Collapse byWarehouse rows to Finance's six display sites (IBR+IBM merged), in Finance's order. */
+function mergedSites(sites: ReturnType<typeof byWarehouse>): MergedSite[] {
+  const m = new Map<string, MergedSite>();
+  for (const s of sites) {
+    const name = SITE_DISPLAY[s.site.code] ?? up(s.site.name);
+    const r = m.get(name) ?? { name, physical: 0, xbsWhole: 0, counted: false };
+    r.physical += s.physical; r.xbsWhole += s.xbsWhole; r.counted ||= s.physical > 0;
+    m.set(name, r);
+  }
+  return [...m.values()].sort((a, b) => {
+    const ia = SITE_ORDER.indexOf(a.name), ib = SITE_ORDER.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
+  });
 }
 
 // ---------- Finance "General Stock Summary View" (per outturn+grade, three-way by site, 60 kg eq) ----------
@@ -75,7 +94,7 @@ const SUMMARY_SITES: { key: string; group: string; codes: SiteCode[]; prefix: st
 ];
 const REAL_SITES: SiteCode[] = ["IBR", "IBM", "AGL", "KPCU", "MCF", "MAXA", "KCCE"];
 
-function generalStockSummaryView(x: ResultsExportInput): Sheet {
+export function generalStockSummaryView(x: ResultsExportInput): Sheet {
   // Per outturn+grade: current (non-blocked) XBS eq60 per site, blocked (BFP) eq60, and physical eq60 per site
   // (recounts applied). Single-site variance = physical − current XBS; the combined "Ibero Export + Mill" column
   // and the grand Total net BFP in (variance = physical − (XBS + BFP)). Mirrors Finance's monthly workbook.
@@ -140,7 +159,7 @@ function generalStockSummaryView(x: ResultsExportInput): Sheet {
 }
 
 // ---------- Finance "PowerApp_Physical count" (the raw count export, their column layout) ----------
-function powerAppPhysicalCount(x: ResultsExportInput, xbs60: Map<string, number>): Sheet {
+export function powerAppPhysicalCount(x: ResultsExportInput, xbs60: Map<string, number>): Sheet {
   const xbsU = new Map<string, number>();
   for (const l of x.lines) xbsU.set(`${up(l.o)}|${up(l.i)}`, (xbsU.get(`${up(l.o)}|${up(l.i)}`) ?? 0) + l.u);
   const nameOf = (c: SiteCode) => up(x.sites.find((s) => s.code === c)?.name ?? c);
@@ -170,40 +189,37 @@ function powerAppPhysicalCount(x: ResultsExportInput, xbs60: Map<string, number>
   return { data: rows, columns: cols(widths), sheet: "PowerApp_Physical count" };
 }
 
-// ---------- 1. Stock take results ----------
-function stockTakeResults(x: ResultsExportInput, sites: ReturnType<typeof byWarehouse>, recon: ReconItem[], xbs60: Map<string, number>): Sheet {
+// ---------- 2. Stock take results (Finance's per-site XBS vs Physical with notes + sub-products) ----------
+function stockTakeResults(x: ResultsExportInput, _sites: ReturnType<typeof byWarehouse>, recon: ReconItem[], xbs60: Map<string, number>): Sheet {
   const rows: XRow[] = [];
-  rows.push([B("Stock take results", { fontSize: 14 })]);
-  rows.push([S(`${x.stockTake} · generated ${new Date().toLocaleString("en-GB")}`)]);
-  rows.push([B(SLOGAN, { textColor: "#006330" })]);
-  if (x.periodISO) rows.push([S(x.periodISO)]);
+  rows.push([null, B(x.periodISO ?? x.stockTake, { fontSize: 14 })]);
   rows.push([]);
-  rows.push([H("Stock count results"), H("XBS"), H("Physical"), H("Variance"), H("Notes")]);
+  rows.push([null, H("Stock count results "), H("XBS"), H("Physical"), H("Variance"), H("Notes")]);
+  const sites = mergedSites(byWarehouse(x.input));
   let tx = 0, tp = 0;
   for (const s of sites) {
-    const counted = s.physical > 0;
-    const variance = s.xbsWhole - s.physical;
+    const variance = s.xbsWhole - s.physical; // Finance: XBS − Physical
     tx += s.xbsWhole;
     tp += s.physical;
-    rows.push([S(up(s.site.name)), N(s.xbsWhole), counted ? N(s.physical) : null, N(variance), null]);
+    rows.push([null, S(s.name), N(s.xbsWhole), s.counted ? N(s.physical) : null, N(variance), null]);
   }
   rows.push([]);
-  rows.push([B("Total"), NB(tx), NB(tp), NB(tx - tp)]);
-  rows.push([B("Variance"), null, null, NB(tx ? ((tx - tp) / tx) * 100 : 0, "#,##0.00")]);
   const reconTotal = sum(recon, (i) => i.bags);
-  rows.push([B("Total reconciling items"), null, null, NB(-reconTotal)]);
-  for (const i of recon) rows.push([S(i.label), null, null, N(i.bags)]);
+  rows.push([null, B("Total"), NB(tx), NB(tp), NB(tx - tp)]);
+  rows.push([null, B("Variance"), null, null, NB(tx - tp - reconTotal)]); // net unexplained
+  rows.push([null, B("Total reconciling items"), null, null, NB(-reconTotal)]);
+  for (const i of recon) rows.push([null, S(i.label), null, null, N(i.bags)]);
   rows.push([]);
 
   // Subproducts pivot (other stock, by category, summing units).
   const other = x.counts.filter((c) => c.other);
   if (other.length) {
-    rows.push([null, H("Sum of Units")]);
+    rows.push([null, null, null, H("Sum of Units")]);
     const byCat = new Map<string, number>();
     for (const c of other) byCat.set(up(c.category ?? "OTHER"), (byCat.get(up(c.category ?? "OTHER")) ?? 0) + c.units);
     let st = 0;
-    for (const [k, u] of byCat) { rows.push([S(k), N(u, "#,##0")]); st += u; }
-    rows.push([B("Total subproducts"), NB(st, "#,##0")]);
+    for (const [k, u] of byCat) { rows.push([null, S(k), null, N(u, "#,##0")]); st += u; }
+    rows.push([null, B("Total subproducts"), null, NB(st, "#,##0")]);
     rows.push([]);
   }
 
@@ -242,43 +258,58 @@ function stockTakeResults(x: ResultsExportInput, sites: ReturnType<typeof byWare
   return { data: rows, columns: cols([30, 16, 14, 14, 40, 14, 14, 14, 16, 14, 14]), sheet: "Stock take results" };
 }
 
-// ---------- 2. BRIC Reconciliation ----------
+// ---------- 1. BRIC Reconciliation (Finance's "<Month> Inventory Position") ----------
 function bricReconciliation(x: ResultsExportInput, bridge: ReturnType<typeof bricBridge>): Sheet {
   const rows: XRow[] = [];
-  rows.push([B("BRIC Reconciliation", { fontSize: 14 })]);
-  rows.push([S(x.periodISO ? `${x.periodISO} Inventory Position` : x.stockTake)]);
+  rows.push([null, B(x.periodISO ? `${x.periodISO} Inventory Position` : `${x.stockTake} Inventory Position`, { fontSize: 14, backgroundColor: "#F4B183" }), null, null]);
   rows.push([]);
   if (!bridge) {
-    rows.push([S("No Comtras (P526) loaded for this stock take, so the BRIC bridge can't be built.")]);
-    return { data: rows, columns: cols([40, 16, 16]), sheet: "BRIC Reconciliation." };
+    rows.push([null, S("No Comtras (P526) loaded for this stock take, so the BRIC bridge can't be built.")]);
+    return { data: rows, columns: cols([2, 42, 16, 16]), sheet: "BRIC Reconciliation" };
   }
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  rows.push([B("Total BRIC (Comtras)"), NB(r2(bridge.bric)), NB(r2(bridge.bric))]);
+  // Column A is a spacer so the table sits in B:E like Finance's sheet.
+  rows.push([null, B("Total BRIC (Comtras)"), NB(r2(bridge.bric)), NB(r2(bridge.bric))]);
   rows.push([]);
-  rows.push([H("Ibero Count results"), H("Physical"), H("XBS")]);
-  for (const s of bridge.sites) rows.push([S(up(s.site.name)), s.physical > 0 ? N(r2(s.physical)) : null, N(r2(s.xbsWhole))]);
-  rows.push([null, NB(r2(bridge.counted.physical)), NB(r2(bridge.counted.xbs))]);
+  rows.push([null, H("Ibero Count results"), H("Physical"), H("XBS")]);
+  for (const s of mergedSites(bridge.sites)) rows.push([null, S(s.name), s.counted ? N(r2(s.physical)) : null, N(r2(s.xbsWhole))]);
+  rows.push([null, null, NB(r2(bridge.counted.physical)), NB(r2(bridge.counted.xbs))]);
   rows.push([]);
-  for (const a of bridge.afloatItems) rows.push([S(a.label), N(r2(a.bags)), N(r2(a.bags))]);
-  rows.push([B("Stuffed coffee - afloat"), NB(r2(bridge.afloat)), NB(r2(bridge.afloat))]);
+  rows.push([null, B("Stuffed coffee - afloat"), NB(r2(bridge.afloat)), NB(r2(bridge.afloat))]);
   rows.push([]);
-  rows.push([B("Total Ibero"), NB(r2(bridge.totalIbero.physical)), NB(r2(bridge.totalIbero.xbs))]);
+  rows.push([null, B("Total Ibero"), NB(r2(bridge.totalIbero.physical)), NB(r2(bridge.totalIbero.xbs))]);
   rows.push([]);
-  rows.push([B("Difference (BRIC expected vs Ibero)"), NB(r2(bridge.difference.physical)), NB(r2(bridge.difference.xbs))]);
+  rows.push([null, B("Difference (BRIC expected vs Ibero count)"), NB(r2(bridge.difference.physical)), NB(r2(bridge.difference.xbs))]);
   rows.push([]);
-  for (const i of bridge.recon) rows.push([S(i.label), N(r2(i.bags)), i.inXbs ? N(r2(i.bags)) : null]);
-  rows.push([B("Total reconciling items"), NB(r2(-bridge.itemsTotal.physical)), NB(r2(-bridge.itemsTotal.xbs))]);
+  rows.push([null, B("Bric vs Ibero stock position", { backgroundColor: "#F4B183" }), NB(r2(bridge.position.physical)), NB(r2(bridge.position.xbs))]);
   rows.push([]);
-  rows.push([B("Bric vs Ibero stock position"), NB(r2(bridge.position.physical)), NB(r2(bridge.position.xbs))]);
-  return { data: rows, columns: cols([40, 16, 16]), sheet: "BRIC Reconciliation." };
+  rows.push([null, B("Total reconciling items", { backgroundColor: "#F4B183" }), NB(r2(-bridge.itemsTotal.physical)), NB(r2(-bridge.itemsTotal.xbs))]);
+  for (const i of bridge.recon) rows.push([null, S(i.label), N(r2(i.bags)), i.inXbs ? N(r2(i.bags)) : null]);
+  return { data: rows, columns: cols([2, 42, 16, 16]), sheet: "BRIC Reconciliation" };
 }
 
-// ---------- 3. BRIC (origin pivot) ----------
-function bricPivot(x: ResultsExportInput): Sheet {
+// ---------- 3. Coffee afloat (the stuffed shipments making up the afloat figure) ----------
+function coffeeAfloat(x: ResultsExportInput): Sheet {
   const rows: XRow[] = [];
-  rows.push([B("BRIC", { fontSize: 14 })]);
+  rows.push(["Contract date", "Shipment Start date", "Shipment End Date", "Sale Contract refn", "Bags"].map(H));
+  const D = (iso?: string): Cell => (iso ? ({ value: new Date(`${iso}T00:00:00Z`), type: Date, format: "d-mmm-yy" } as Cell) : null);
+  let total = 0;
+  for (const s of x.afloat ?? []) {
+    const l = s.line;
+    rows.push([D(l.contractDate), D(l.stuffedOn), D(l.sailedOn ?? l.etaPod), S(l.salesContract), N(Math.round(s.afloat), "#,##0")]);
+    total += s.afloat;
+  }
   rows.push([]);
-  rows.push([H("Row Labels"), H("Sum of 60 Kgs")]);
+  rows.push([null, null, null, null, NB(Math.round(total), "#,##0")]);
+  return { data: rows, columns: cols([16, 18, 18, 18, 12]), sheet: "Coffee afloat" };
+}
+
+// ---------- 4. BRIC Inventory (Comtras lines by line type × variety, 60 kg bags) ----------
+function bricInventory(x: ResultsExportInput): Sheet {
+  const rows: XRow[] = [];
+  rows.push([]);
+  rows.push([]);
+  rows.push([H("Row Labels"), H("Sum of 60 Kgs Bag")]);
   const lines = x.comtras ?? [];
   const order: ComtrasLine["lineType"][] = ["Inventory", "Longs", "Short"];
   let grand = 0;
@@ -288,71 +319,27 @@ function bricPivot(x: ResultsExportInput): Sheet {
     const typeTotal = sum(ofType, (l) => l.bags60);
     grand += typeTotal;
     rows.push([B(lt), NB(typeTotal)]);
-    const byOrigin = new Map<string, number>();
-    for (const l of ofType) byOrigin.set(l.origin || "(no origin)", (byOrigin.get(l.origin || "(no origin)") ?? 0) + l.bags60);
-    for (const [o, v] of [...byOrigin].sort()) rows.push([S(`  ${o}`), N(v)]);
+    const byVariety = new Map<string, number>();
+    for (const l of ofType) { const v = resolveOrigin(l.origin) || "(no variety)"; byVariety.set(v, (byVariety.get(v) ?? 0) + l.bags60); }
+    for (const [o, v] of [...byVariety].sort()) rows.push([S(`  ${o}`), N(v)]);
   }
   rows.push([B("Grand Total"), NB(grand)]);
-  return { data: rows, columns: cols([30, 18]), sheet: "BRIC" };
+  return { data: rows, columns: cols([26, 18]), sheet: "BRIC Inventory" };
 }
 
-// ---------- 4. Physical Count ----------
-function physicalCount(x: ResultsExportInput, xbs60: Map<string, number>): Sheet {
+// ---------- 5. BRIC Longs (Kenyan longs detail — Finance's drill-down) ----------
+function bricLongs(x: ResultsExportInput): Sheet {
   const rows: XRow[] = [];
-  rows.push(["Outturn", "Warehouse", "Grade", "Bags", "Pockets", "Units", "Physical Weight", "60KG BAG", "PHY", "CHECK", "VARIANCE"].map(H));
-  // One row per counted lot (warehouse + outturn + grade).
-  const byLot = new Map<string, { site: string; outturn: string; grade: string; bags: number; pocketKg: number; units: number; kg: number }>();
-  for (const c of x.counts.filter((c) => !c.other)) {
-    const wh = x.sites.find((s) => s.code === c.site)?.name ?? c.site;
-    const k = `${up(wh)}|${up(c.outturn)}|${up(c.grade)}`;
-    const r = byLot.get(k) ?? { site: wh, outturn: c.outturn, grade: c.grade, bags: 0, pocketKg: 0, units: 0, kg: 0 };
-    r.bags += c.bags; r.pocketKg += c.pocketKg; r.units += c.units; r.kg += c.kg;
-    byLot.set(k, r);
-  }
-  for (const r of [...byLot.values()].sort((a, b) => a.site.localeCompare(b.site) || a.outturn.localeCompare(b.outturn))) {
-    const phy = eq60(r.kg);
-    const check = xbs60.get(`${up(r.outturn)}|${up(r.grade)}`) ?? 0;
-    rows.push([S(up(r.outturn)), S(up(r.site)), S(up(r.grade)), N(r.bags, "#,##0"), N(r.pocketKg, "#,##0.0"), N(r.units, "#,##0"), N(r.kg, "#,##0"), N(phy), S(`${up(r.outturn)}${up(r.grade)}`), N(check), N(phy - check)]);
-  }
-  return { data: rows, columns: cols([14, 26, 12, 10, 10, 10, 14, 12, 16, 12, 12]), sheet: "Physical Count" };
-}
-
-// ---------- 5/6. XBS and BFP ----------
-function xbsSheet(x: ResultsExportInput, blocked: boolean): Sheet {
-  const rows: XRow[] = [];
-  rows.push(["Item Code", "Secondary Basket", "Warehouse", "Batch No.", "Outturn No", "XBS", "Bags", "Pockets", "Units", "Packing Type", "Qty.", "60kg bag", "CHECK", "VARIANCE"].map(H));
-  const lines = x.lines.filter((l) => !!l.bl === blocked);
-  for (const l of lines) {
-    const wh = x.sites.find((s) => s.code === l.wh)?.name ?? l.wh;
-    rows.push([
-      S(l.i), S(l.bc ? `${l.bc}${l.bn ? ` (${l.bn})` : ""}` : ""), S(up(wh)), S(l.b), S(up(l.o)), S(`${up(l.o)}${up(l.i)}`),
-      N(l.bg, "#,##0"), N(l.pk, "#,##0.0"), N(l.u, "#,##0"), S(l.pk ? "60 KG JUTE BAG" : "60 KG JUTE BAG"), N(l.kg, "#,##0"), N(eq60(l.kg)), null, null,
-    ]);
-  }
-  return { data: rows, columns: cols([12, 20, 24, 24, 14, 16, 10, 10, 10, 16, 12, 12, 12, 12]), sheet: blocked ? "BFP" : "XBS" };
-}
-
-// ---------- 7. current (raw Current Stock, rebuilt from snapshot) ----------
-function currentSheet(x: ResultsExportInput): Sheet {
-  const rows: XRow[] = [];
-  rows.push([B("Report Name:"), S("Current Stock")]);
-  rows.push([B("Report Generated On:"), S(new Date().toLocaleString("en-GB"))]);
-  rows.push([B("Printed Using:"), S("IBKY Stock Take (rebuilt from the Dataverse snapshot)")]);
+  rows.push([B("Details for Sum of 60 Kgs Bag - Variety: Arabica Kenya, LineText: Longs")]);
   rows.push([]);
-  rows.push(["Warehouse", "Batch No.", "Outturn No", "Item Code", "Secondary Basket", "Bags", "Pockets (kg)", "Units", "Kg", "60 kg", "Blocked"].map(H));
-  for (const l of x.lines) {
-    const wh = x.sites.find((s) => s.code === l.wh)?.name ?? l.wh;
-    rows.push([S(up(wh)), S(l.b), S(up(l.o)), S(l.i), S(l.bc ?? ""), N(l.bg, "#,##0"), N(l.pk, "#,##0.0"), N(l.u, "#,##0"), N(l.kg, "#,##0"), N(eq60(l.kg)), S(l.bl ? "Yes" : "")]);
+  rows.push(["Company", "Acc.", "Acc.No.", "Matchcode", "Ctr.No.", "LineTyp", "Ctr.Ref.", "Ctr.Dat.", "Origin", "Variety", "QualCode", "Crop", "LineText", "Bags", "kgs", "60 Kgs Bag"].map(H));
+  const longs = (x.comtras ?? []).filter((l) => l.lineType === "Longs" && isKenyaOrigin(l.origin));
+  let nBags = 0, nKg = 0, n60 = 0;
+  for (const l of longs) {
+    const bags = Math.round(l.bags60);
+    nBags += bags; nKg += l.kg; n60 += l.bags60;
+    rows.push([S("CC"), S(l.account), null, S(l.counterparty), S(l.contract), null, null, null, S(l.origin), S(resolveOrigin(l.origin)), S(l.quality), null, S(l.lineType), N(bags, "#,##0"), N(l.kg, "#,##0"), N(l.bags60)]);
   }
-  return { data: rows, columns: cols([24, 24, 14, 12, 18, 10, 12, 10, 12, 12, 10]), sheet: "current" };
-}
-
-// ---------- 8. P526CCKE (raw Comtras, rebuilt from snapshot) ----------
-function p526Sheet(x: ResultsExportInput): Sheet {
-  const rows: XRow[] = [];
-  rows.push([B("P526 — Comtras position (rebuilt from the Dataverse snapshot)")]);
-  rows.push([]);
-  rows.push(["Ctr.No.", "LineText", "Origin", "QualCode", "Counterparty", "kgs", "60 kg"].map(H));
-  for (const l of x.comtras ?? []) rows.push([S(l.contract), S(l.lineType), S(l.origin), S(l.quality), S(l.counterparty), N(l.kg, "#,##0"), N(l.bags60)]);
-  return { data: rows, columns: cols([18, 14, 18, 14, 28, 14, 12]), sheet: "P526CCKE" };
+  rows.push([null, null, null, null, null, null, null, null, null, null, null, null, null, NB(nBags, "#,##0"), NB(nKg, "#,##0"), NB(n60)]);
+  return { data: rows, columns: cols([10, 8, 12, 14, 12, 10, 10, 10, 10, 16, 12, 10, 12, 10, 12, 14]), sheet: "BRIC Longs" };
 }

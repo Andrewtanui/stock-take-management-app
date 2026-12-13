@@ -285,6 +285,31 @@ export const TABLES = [
     lookups: [["stk_stocktake", "Stock take", "stk_stocktake", true]],
     keys: [["stk_stocktake", "stk_rownumber"]],
   },
+  // Auction purchase lots (added 12 Dec 2026): the "Auction NN template - basket allocations" workbook,
+  // "template" sheet - one row per lot bought at a Nairobi Coffee Exchange sale (the week's purchases).
+  // Auction coffee lands in a third-party warehouse first, so these feed the "auction in dispatch"
+  // reconciling rule (match purchased lots to the third-party count; uncounted = in dispatch). Create-only.
+  {
+    name: "stk_auctionlot", display: "Auction purchase lot", plural: "Auction purchase lots", own: "org", primary: ["Name", 100],
+    cols: [
+      ["stk_rownumber", "Order in the upload", int()],
+      ["stk_source", "Source file", s(200)],
+      ["stk_sale", "Sale", s(40)],          // e.g. "2026/2027-8"
+      ["stk_saleno", "Sale number", s(10)], // e.g. "8"
+      ["stk_outturn", "Outturn", s(20)],
+      ["stk_grade", "Grade", s(20)],
+      ["stk_warehouse", "Warehouse", s(60)], // third-party, e.g. "AGL--TEMP-0-0"
+      ["stk_mktagent", "Market agent", s(40)],
+      ["stk_bags", "Bags", dec(2)],
+      ["stk_pocketkg", "Pocket kg", dec(2)],
+      ["stk_kg", "Kg bought", dec(2)],
+      ["stk_units", "Units", int()],
+      ["stk_quality", "Basket / quality", s(60)],
+      ["stk_buyer", "Buyer", s(60)],
+    ],
+    lookups: [["stk_stocktake", "Stock take", "stk_stocktake", true]],
+    keys: [["stk_stocktake", "stk_rownumber"]],
+  },
   // XBS stuffing dates (added 29 Oct 2026): XBS's "All Party Shipped Quantity Per Contract" report,
   // summed per sales contract + SI + stuffing date - the warehouse's record of when coffee left,
   // which corrects the shipment tracker's dates for afloat. One report per month; never changed.

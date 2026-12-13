@@ -38,9 +38,9 @@ const num = (c: Cell | undefined) => (typeof c === "number" ? c : Number(text(c)
 /** Comtras origin codes (Nov 2026 export has codes, not names). Confirmed with Trading 7 Dec 2026. */
 const ORIGIN_NAMES: Record<string, string> = { "1430": "Arabica Kenya", "1390": "Arabica Ethiopia", "1391": "Arabica Ethiopia" };
 /** Resolve the Origin cell to a name: keep a name as-is (older export), map a known code, else keep the code. */
-const resolveOrigin = (raw: string) => (/[a-z]/i.test(raw) ? raw : ORIGIN_NAMES[raw] ?? raw);
+export const resolveOrigin = (raw: string) => (/[a-z]/i.test(raw) ? raw : ORIGIN_NAMES[raw] ?? raw);
 /** Arabica Kenya only — by name (older export) or by code 1430 (so data loaded before the re-import still reads). */
-const isKenyaOrigin = (o: string) => /kenya/i.test(o) || o.trim() === "1430";
+export const isKenyaOrigin = (o: string) => /kenya/i.test(o) || o.trim() === "1430";
 /**
  * The Comtras stock account `K` (Ibero Kenya's own holdable position). Blank is treated as stock so
  * snapshots loaded before the `Acc.` column existed still read (they then keep their old total until

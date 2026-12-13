@@ -44,6 +44,7 @@ export default function BricBridge({ input }: { input: ReconInput }) {
     xbsStuffing: store.xbsStuffing?.rows,
     subProducts: store.subProducts?.rows,
     counts: store.counts,
+    auctionLots: store.auctionLots,
     variances: store.variances,
     lines: allLines(),
     sites: SITES,

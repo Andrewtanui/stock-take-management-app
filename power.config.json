@@ -167,6 +167,11 @@
           "logicalName": "stk_directlot",
           "isHidden": false
         },
+        "auctionlots": {
+          "entitySetName": "stk_auctionlots",
+          "logicalName": "stk_auctionlot",
+          "isHidden": false
+        },
         "xbsstuffings": {
           "entitySetName": "stk_xbsstuffings",
           "logicalName": "stk_xbsstuffing",

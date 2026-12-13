@@ -20,7 +20,10 @@
     "dv:flows": "node scripts/dataverse/create-flows.mjs",
     "dv:reset-signoff": "node scripts/dataverse/reset-signoff.mjs",
     "engine:build": "node scripts/build-engine.mjs",
-    "engine:dry": "node scripts/engine-local.mjs --dry-run"
+    "engine:dry": "node scripts/engine-local.mjs --dry-run",
+    "import:check": "node engine/dist/stk-import.mjs --check-graph",
+    "import:dry": "node engine/dist/stk-import.mjs --dry-run",
+    "import:run": "node engine/dist/stk-import.mjs"
   },
   "dependencies": {
     "@fontsource-variable/noto-sans": "^5.3.0",

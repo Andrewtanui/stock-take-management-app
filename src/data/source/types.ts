@@ -39,6 +39,7 @@ export interface TPImportResult {
   notInXbs: string[];
 }
 import type { DirectLot, DirectUpload } from "../direct-parse";
+import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
 import type { AllocRules, Plan } from "../allocate";
 import type { CountImportPlan, CountPreview, ImportOptions } from "../count-import";
 import type { Gate } from "../repository";
@@ -166,6 +167,8 @@ export interface MgmtData {
   subProductAgeDays?: number;
   /** Trading's direct purchase lots loaded for the active stock take, if any. */
   directLots?: DirectLots;
+  /** Auction purchase lots (the "Auction NN template" workbook) loaded for the active stock take. */
+  auctionLots?: AuctionPurchaseLot[];
   /** Setting AssistantEnabled: the Stock Assistant agent and flow F11 exist in this environment. */
   assistant?: boolean;
   /** Governance KPIs: saved history, targets and the active stock take's dates. */
@@ -272,6 +275,8 @@ export interface DataSource {
   thirdPartyExpected?(site: SiteCode): Promise<TPExpectedLot[]>;
   /** Stores Trading's direct purchase lots for the active stock take (locked: once per stock take). */
   importDirectLots?(upload: DirectUpload, onProgress?: (done: number, total: number) => void): Promise<void>;
+  /** Stores the auction purchase lots (the "Auction NN template" workbook) for the active stock take (locked: once per stock take). */
+  importAuctionLots?(upload: AuctionUpload, onProgress?: (done: number, total: number) => void): Promise<void>;
   decideSheet(id: string, status: SheetStatus, comment: string): Promise<void>;
   /** `to`: who does a blind recount (a different counter); defaults to whoever counted. */
   decideVariance(id: string, state: Variance["state"], cause: RootCause, to?: { id: string; name: string }): Promise<void>;
