@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { CircleCheck, Download, Info, Upload } from "lucide-react";
 import { allLines, IMPORTS, SITES } from "../data/repository";
-import { weeklyForecast, type Leg, type WeeklyForecast, type WeeklyForecastInput } from "../data/weekly-position";
+import { weeklyForecast, type Leg, type WeeklyForecast, type WeeklyForecastInput, type WeeklyPeriodData } from "../data/weekly-position";
 import { auctionTotals, readAuction, type AuctionUpload } from "../data/auction-purchases-parse";
 import { readTracker, type ShipmentUpload } from "../data/shipments-parse";
 import { readTransferFile, type TransferUpload } from "../data/transfers-parse";
+import { readDirect, type DirectUpload } from "../data/direct-parse";
+import { read537, type ContractUpload } from "../data/contracts-parse";
 import { thirdPartyAgeing } from "../data/third-party-ageing";
 import { exportReport } from "../data/excel";
 import type { ColKind } from "../data/reports";
@@ -43,6 +45,16 @@ export default function WeeklyPosition() {
   const [trErr, setTrErr] = useState<string | null>(null);
   const [readingTr, setReadingTr] = useState(false);
   const trPicker = useRef<HTMLInputElement>(null);
+  const [direct, setDirect] = useState<DirectUpload | null>(null);
+  const [dirErr, setDirErr] = useState<string | null>(null);
+  const [readingDir, setReadingDir] = useState(false);
+  const dirPicker = useRef<HTMLInputElement>(null);
+  const [contract, setContract] = useState<ContractUpload | null>(null);
+  const [conErr, setConErr] = useState<string | null>(null);
+  const [readingCon, setReadingCon] = useState(false);
+  const conPicker = useRef<HTMLInputElement>(null);
+  const [savedWeek, setSavedWeek] = useState<WeeklyPeriodData | null>(null);
+  const [saving, setSaving] = useState(false);
 
   // XBS uploads, newest first. The forecast reads ONE upload (default the latest / month-end).
   const imports = useMemo(() => [...IMPORTS].filter((i) => i.date).sort((a, b) => (a.date! < b.date! ? 1 : -1)), []);
@@ -65,6 +77,14 @@ export default function WeeklyPosition() {
       .finally(() => { if (live) setLoadingXbs(false); });
     return () => { live = false; };
   }, [impId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load the saved weekly set for this week (keyed by the snapshot date = week ending), if any.
+  useEffect(() => {
+    let live = true;
+    if (!snapshot) { setSavedWeek(null); return; }
+    store.loadWeeklyPeriod(snapshot).then((w) => { if (live) setSavedWeek(w ?? null); }).catch(() => { if (live) setSavedWeek(null); });
+    return () => { live = false; };
+  }, [snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chooseAuction = async (list: FileList | null) => {
     if (!list?.length) return;
@@ -113,8 +133,61 @@ export default function WeeklyPosition() {
     }
   };
 
-  const shipmentLines = ship?.lines ?? store.shipments?.lines;
-  const transferLines = transfer?.transfers ?? store.transferLines;
+  const chooseDirect = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setReadingDir(true);
+    setDirErr(null);
+    try {
+      setDirect(await readDirect(list[0]));
+    } catch (e) {
+      setDirect(null);
+      setDirErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReadingDir(false);
+      if (dirPicker.current) dirPicker.current.value = "";
+    }
+  };
+
+  const chooseContract = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setReadingCon(true);
+    setConErr(null);
+    try {
+      setContract(await read537(list[0]));
+    } catch (e) {
+      setContract(null);
+      setConErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReadingCon(false);
+      if (conPicker.current) conPicker.current.value = "";
+    }
+  };
+
+  const saveWeek = async () => {
+    setSaving(true);
+    const ok = await store.saveWeeklyPeriod({
+      weekending: snapshot,
+      weekstart: effStart,
+      snapshot: impId,
+      shipments: shipmentLines ?? [],
+      transfers: transferLines ?? [],
+      directLots: directLots ?? [],
+      auctions: auctions ?? [],
+      contractLines: contractLines ?? [],
+    });
+    setSaving(false);
+    if (ok) { const w = await store.loadWeeklyPeriod(snapshot); setSavedWeek(w ?? null); }
+  };
+
+  // Weekly is decoupled from the monthly stock take (Option 1): movements/purchases come ONLY from the
+  // week's own uploads on this page, never from the stock take's store data. (XBS stays a dated snapshot
+  // pick.) A weekly-scoped, persisted import is the next step (Option 2).
+  // Fresh upload wins; else the week's own saved set (stk_weeklyperiod); never the stock take's data.
+  const shipmentLines = ship?.lines ?? savedWeek?.shipments;
+  const transferLines = transfer?.transfers ?? savedWeek?.transfers;
+  const directLots = direct?.lots ?? savedWeek?.directLots;
+  const auctions = auction?.lots ?? savedWeek?.auctions;
+  const contractLines = contract?.lines ?? savedWeek?.contractLines;
 
   const xbsLines = impLines && impLines.length ? impLines : allLines();
   const wfInput: WeeklyForecastInput = {
@@ -123,9 +196,9 @@ export default function WeeklyPosition() {
     weekStart: effStart || undefined,
     shipmentLines,
     transferLines,
-    contractLines: store.contractJournal?.lines,
-    auctions: auction?.lots,
-    directLots: store.directLots?.lots,
+    contractLines, // weekly 537/adjustments: this week's own upload or the saved set (never the take's)
+    auctions,
+    directLots,
     sites: SITES.map((s) => ({ code: s.code, name: s.name, short: s.short, thirdParty: s.thirdParty })),
   };
   const f = weeklyForecast(wfInput);
@@ -248,7 +321,12 @@ export default function WeeklyPosition() {
       <section className="panel">
         <div className="row-between">
           <h2 className="h3">Week {effStart} → {snapshot} <span className="muted small">· from the {snapshot} XBS upload</span></h2>
-          <span className="muted small">days-in-stock split</span>
+          <div className="field-inline" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            {savedWeek ? <span className="t-ok small"><CircleCheck size={13} aria-hidden /> saved {savedWeek.savedAt ? savedWeek.savedAt.slice(0, 10) : ""}{savedWeek.savedBy ? ` by ${savedWeek.savedBy}` : ""}</span> : <span className="muted small">not saved</span>}
+            <button className="btn btn-sm" disabled={saving || !snapshot} onClick={saveWeek} title="Save this week's shipments, transfers, direct and auction so they persist — separate from the stock take">
+              {saving ? "Saving…" : savedWeek ? "Update weekly set" : "Save weekly set"}
+            </button>
+          </div>
         </div>
         <p className="muted small" style={{ marginTop: 6 }}>
           <Info size={14} aria-hidden /> Each lot in the {snapshot} snapshot is placed by its <b>days in stock</b>: lots in before {effStart} are <b>opening</b>, lots that came in between {effStart} and {snapshot} are <b>this week's arrivals</b>. Opening + arrivals = the snapshot's total position — no second import needed.
@@ -260,7 +338,7 @@ export default function WeeklyPosition() {
       <section className="panel">
         <div className="row-between">
           <h2 className="h3">Auction file (cross-check)</h2>
-          {auction ? <span className="t-ok small">loaded</span> : <span className="muted small">not loaded</span>}
+          {auctions?.length ? <span className="t-ok small">loaded</span> : <span className="muted small">not loaded</span>}
         </div>
         <p className="muted small">
           Load the week's <b>auction allocation</b> file to cross-check <b>what was bought</b> against <b>what XBS shows arrived</b> — the gap is coffee bought but not yet in the book. (Not added to the position; that would double-count the arrivals XBS already shows.)
@@ -270,10 +348,10 @@ export default function WeeklyPosition() {
           <button className="btn" disabled={reading} onClick={() => picker.current?.click()}>
             <Upload size={16} aria-hidden /> {reading ? "Reading…" : auction ? "Replace auction file" : "Load auction file"}
           </button>
-          {auction && (() => {
-            const at = auctionTotals(auction.lots);
-            return <span className="muted small"><CircleCheck size={14} aria-hidden /> {auction.file} · Sale {auction.sale} · {n(at.lots)} lots · {n(Math.round(at.bags))} bags</span>;
-          })()}
+          {auctions?.length ? (() => {
+            const at = auctionTotals(auctions);
+            return <span className="muted small"><CircleCheck size={14} aria-hidden /> {auction ? `${auction.file} · Sale ${auction.sale}` : "saved for this week"} · {n(at.lots)} lots · {n(Math.round(at.bags))} bags</span>;
+          })() : null}
         </div>
         {auErr && <p className="readonly">{auErr}</p>}
       </section>
@@ -294,7 +372,7 @@ export default function WeeklyPosition() {
           </button>
           {shipmentLines?.length ? (
             <span className="muted small">
-              <CircleCheck size={14} aria-hidden /> {ship ? ship.file : "from the stock take"} · {n(shipmentLines.length)} shipments · {n(t.shipments)} bags stuffed in {effStart}→{snapshot}
+              <CircleCheck size={14} aria-hidden /> {ship ? ship.file : "saved for this week"} · {n(shipmentLines.length)} shipments · {n(t.shipments)} bags stuffed in {effStart}→{snapshot}
             </span>
           ) : null}
         </div>
@@ -315,9 +393,47 @@ export default function WeeklyPosition() {
           <button className="btn" disabled={readingTr} onClick={() => trPicker.current?.click()}>
             <Upload size={16} aria-hidden /> {readingTr ? "Reading…" : transfer ? "Replace transfer summary" : "Load transfer summary"}
           </button>
-          {transferLines?.length ? <span className="muted small"><CircleCheck size={14} aria-hidden /> {transfer ? transfer.file : "from the stock take"} · {n(transferLines.length)} transfer lines</span> : null}
+          {transferLines?.length ? <span className="muted small"><CircleCheck size={14} aria-hidden /> {transfer ? transfer.file : "saved for this week"} · {n(transferLines.length)} transfer lines</span> : null}
         </div>
         {trErr && <p className="readonly">{trErr}</p>}
+      </section>
+
+      {/* ---- Direct purchases (week's own upload — decoupled from the stock take) ---- */}
+      <section className="panel">
+        <div className="row-between">
+          <h2 className="h3">Direct purchases (this week)</h2>
+          {directLots?.length ? <span className="t-ok small">loaded</span> : <span className="muted small">not loaded</span>}
+        </div>
+        <p className="muted small">
+          Trading's direct purchase list, uploaded for <b>this week</b> — a cross-check of what was bought direct against what XBS shows arriving. Weekly uses its own upload, not the monthly stock take's direct lots.
+        </p>
+        <div className="field-inline" style={{ gap: 10, marginTop: 6, flexWrap: "wrap" }}>
+          <input ref={dirPicker} type="file" accept=".xlsx" hidden onChange={(e) => chooseDirect(e.target.files)} />
+          <button className="btn" disabled={readingDir} onClick={() => dirPicker.current?.click()}>
+            <Upload size={16} aria-hidden /> {readingDir ? "Reading…" : direct ? "Replace direct list" : "Load direct purchases"}
+          </button>
+          {directLots?.length ? <span className="muted small"><CircleCheck size={14} aria-hidden /> {direct ? direct.file : "saved for this week"} · {n(directLots.length)} direct lots</span> : null}
+        </div>
+        {dirErr && <p className="readonly">{dirErr}</p>}
+      </section>
+
+      {/* ---- 537 journal / adjustments (week's own upload — decoupled from the stock take) ---- */}
+      <section className="panel">
+        <div className="row-between">
+          <h2 className="h3">Adjustments — Comtras 537 journal (this week)</h2>
+          {contractLines?.length ? <span className="t-ok small">loaded</span> : <span className="muted small">not loaded</span>}
+        </div>
+        <p className="muted small">
+          Finance's monthly reconciling layer — <b>credit notes and corrections</b> booked this week, from the Comtras 537 journal (D537CCPDF). Like shipments and transfers they net into the opening, so they don't move the position; they feed the <b>Book adjustments</b> panel and the ± Adj column.
+        </p>
+        <div className="field-inline" style={{ gap: 10, marginTop: 6, flexWrap: "wrap" }}>
+          <input ref={conPicker} type="file" accept=".xlsx" hidden onChange={(e) => chooseContract(e.target.files)} />
+          <button className="btn" disabled={readingCon} onClick={() => conPicker.current?.click()}>
+            <Upload size={16} aria-hidden /> {readingCon ? "Reading…" : contract ? "Replace 537 journal" : "Load 537 journal"}
+          </button>
+          {contractLines?.length ? <span className="muted small"><CircleCheck size={14} aria-hidden /> {contract ? contract.file : "saved for this week"} · {n(contractLines.length)} journal lines</span> : null}
+        </div>
+        {conErr && <p className="readonly">{conErr}</p>}
       </section>
 
       {!hasData ? (

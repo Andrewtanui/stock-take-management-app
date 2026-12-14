@@ -40,6 +40,7 @@ export interface TPImportResult {
 }
 import type { DirectLot, DirectUpload } from "../direct-parse";
 import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
+import type { WeeklyPeriodData } from "../weekly-position";
 import type { AllocRules, Plan } from "../allocate";
 import type { CountImportPlan, CountPreview, ImportOptions } from "../count-import";
 import type { Gate } from "../repository";
@@ -277,6 +278,10 @@ export interface DataSource {
   importDirectLots?(upload: DirectUpload, onProgress?: (done: number, total: number) => void): Promise<void>;
   /** Stores the auction purchase lots (the "Auction NN template" workbook) for the active stock take (locked: once per stock take). */
   importAuctionLots?(upload: AuctionUpload, onProgress?: (done: number, total: number) => void): Promise<void>;
+  /** Reads the saved weekly forecast period for a week (keyed by week-ending); separate from the stock take. */
+  loadWeeklyPeriod?(weekending: string): Promise<WeeklyPeriodData | undefined>;
+  /** Saves (upserts) the week's forecast inputs under its week-ending, separate from the stock take. */
+  saveWeeklyPeriod?(p: WeeklyPeriodData): Promise<void>;
   decideSheet(id: string, status: SheetStatus, comment: string): Promise<void>;
   /** `to`: who does a blind recount (a different counter); defaults to whoever counted. */
   decideVariance(id: string, state: Variance["state"], cause: RootCause, to?: { id: string; name: string }): Promise<void>;

@@ -296,6 +296,7 @@ export const TABLES = [
       ["stk_source", "Source file", s(200)],
       ["stk_sale", "Sale", s(40)],          // e.g. "2026/2027-8"
       ["stk_saleno", "Sale number", s(10)], // e.g. "8"
+      ["stk_saledate", "Sale date", date()], // when the sale was held (for the weekly position)
       ["stk_outturn", "Outturn", s(20)],
       ["stk_grade", "Grade", s(20)],
       ["stk_warehouse", "Warehouse", s(60)], // third-party, e.g. "AGL--TEMP-0-0"
@@ -308,7 +309,25 @@ export const TABLES = [
       ["stk_buyer", "Buyer", s(60)],
     ],
     lookups: [["stk_stocktake", "Stock take", "stk_stocktake", true]],
-    keys: [["stk_stocktake", "stk_rownumber"]],
+    keys: [["stk_stocktake", "stk_saleno", "stk_rownumber"]], // sale-aware: one upload per sale (weekly)
+  },
+  // Weekly forecast period (added 13 Dec 2026): one record per week (keyed by week-ending = the XBS
+  // snapshot date), holding that week's movements as JSON so the Weekly Position page persists its own
+  // inputs — SEPARATE from the monthly stock take (no stk_stocktake link). Writable (re-saved each week).
+  {
+    name: "stk_weeklyperiod", display: "Weekly period", plural: "Weekly periods", own: "org", primary: ["Name", 100],
+    cols: [
+      ["stk_weekending", "Week ending", date()],
+      ["stk_weekstart", "Week start", date()],
+      ["stk_snapshot", "XBS snapshot import", s(60)],
+      ["stk_shipments", "Shipments (JSON)", memo(1000000)],
+      ["stk_transfers", "Transfers (JSON)", memo(1000000)],
+      ["stk_directlots", "Direct lots (JSON)", memo(1000000)],
+      ["stk_auctionlots", "Auction lots (JSON)", memo(1000000)],
+      ["stk_contractlines", "Contract 537 lines (JSON)", memo(1000000)],
+      ["stk_savedby", "Saved by", s(100)],
+    ],
+    keys: [["stk_weekending"]],
   },
   // XBS stuffing dates (added 29 Oct 2026): XBS's "All Party Shipped Quantity Per Contract" report,
   // summed per sales contract + SI + stuffing date - the warehouse's record of when coffee left,

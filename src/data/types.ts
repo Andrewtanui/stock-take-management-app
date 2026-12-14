@@ -42,7 +42,7 @@ export interface Site {
 }
 
 /** Who is using the app. Drives what they can change and which sign-off step is theirs. */
-export type Role = "Operations Admin" | "Warehouse Manager" | "Trading" | "Finance" | "Logistics" | "IT Admin";
+export type Role = "Operations Admin" | "Warehouse Manager" | "Trading" | "Finance" | "Logistics" | "Quality" | "IT Admin";
 
 export type StockTakeType = "Monthly stock take" | "100% stock take" | "Ad hoc stock take";
 export type StockTakeStatus = "Count in progress" | "Reconciliation" | "Sign-off" | "Completed";

@@ -159,6 +159,8 @@ import { Stk_directlotsService } from "../../generated/services/Stk_directlotsSe
 import type { DirectLot, DirectUpload } from "../direct-parse";
 import { Stk_auctionlotsService } from "../../generated/services/Stk_auctionlotsService";
 import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
+import { Stk_weeklyperiodsService } from "../../generated/services/Stk_weeklyperiodsService";
+import type { WeeklyPeriodData } from "../weekly-position";
 import { IBKYF11_HubaskstheStockAssistantService } from "../../generated/services/IBKYF11_HubaskstheStockAssistantService";
 import { Stk_kpisnapshotsService } from "../../generated/services/Stk_kpisnapshotsService";
 import { Stk_kpisnapshotsstk_status } from "../../generated/models/Stk_kpisnapshotsModel";
@@ -2063,11 +2065,11 @@ const directLotOf = (r: DirectRow): DirectLot => ({
 });
 
 const AUCTION_SELECT = [
-  "stk_rownumber", "stk_source", "stk_sale", "stk_saleno", "stk_outturn", "stk_grade", "stk_warehouse", "stk_mktagent",
+  "stk_rownumber", "stk_source", "stk_sale", "stk_saleno", "stk_saledate", "stk_outturn", "stk_grade", "stk_warehouse", "stk_mktagent",
   "stk_bags", "stk_pocketkg", "stk_kg", "stk_quality", "stk_buyer", "createdon", "_createdby_value",
 ];
 type AuctionRow = {
-  stk_rownumber?: number; stk_source?: string; stk_sale?: string; stk_saleno?: string; stk_outturn?: string; stk_grade?: string;
+  stk_rownumber?: number; stk_source?: string; stk_sale?: string; stk_saleno?: string; stk_saledate?: string; stk_outturn?: string; stk_grade?: string;
   stk_warehouse?: string; stk_mktagent?: string; stk_bags?: number; stk_pocketkg?: number; stk_kg?: number; stk_quality?: string;
   stk_buyer?: string; createdon?: string; _createdby_value?: string;
 };
@@ -2075,6 +2077,7 @@ const auctionLotOf = (r: AuctionRow): AuctionPurchaseLot => ({
   row: r.stk_rownumber ?? 0,
   sale: r.stk_sale ?? "",
   saleNo: r.stk_saleno ?? "",
+  saleDate: r.stk_saledate?.slice(0, 10),
   outturn: r.stk_outturn ?? "",
   grade: r.stk_grade ?? "",
   warehouse: r.stk_warehouse ?? "",
@@ -2143,14 +2146,17 @@ async function importDirectLots(u: DirectUpload, onProgress?: (done: number, tot
 // direct lots). Feeds the auction-in-dispatch reconciling rule from the actual purchase list.
 async function importAuctionLots(u: AuctionUpload, onProgress?: (done: number, total: number) => void) {
   if (!ids.stockTakeId || ids.stockTakeId === NO_STOCK_TAKE) throw new Error("Start the stock take first; the auction purchase lots are loaded for it.");
-  const saved = (await all((o) => Stk_auctionlotsService.getAll(o), { select: ["stk_rownumber", "stk_source"] as never, filter: `_stk_stocktake_value eq ${ids.stockTakeId}` }, "check the auction purchase lots")) as unknown as { stk_rownumber?: number; stk_source?: string }[];
-  if (saved.length && (saved.length >= u.lots.length || saved.some((r) => r.stk_source !== u.file.slice(0, 200))))
-    throw new Error("Auction purchase lots are already loaded for this stock take. Snapshots are never re-imported or changed.");
-  const have = new Set(saved.map((r) => r.stk_rownumber));
+  // Keyed by sale + row (sales are weekly, so a stock take can hold several sales). Re-uploading the
+  // SAME sale adds nothing (every sale|row already present) and is refused; a NEW sale's rows are added.
+  const saved = (await all((o) => Stk_auctionlotsService.getAll(o), { select: ["stk_rownumber", "stk_saleno"] as never, filter: `_stk_stocktake_value eq ${ids.stockTakeId}` }, "check the auction purchase lots")) as unknown as { stk_rownumber?: number; stk_saleno?: string }[];
+  const have = new Set(saved.map((r) => `${r.stk_saleno ?? ""}|${r.stk_rownumber}`));
   const r2 = (x: number) => Math.round(x * 100) / 100;
-  let done = have.size;
+  const saleDate = u.saleDate ? u.saleDate.slice(0, 10) : null;
+  const queue = u.lots.filter((l) => !have.has(`${l.saleNo}|${l.row}`));
+  if (!queue.length)
+    throw new Error(saved.length ? "This sale's auction lots are already loaded for this stock take. Snapshots are never re-imported or changed." : "No auction purchase lots were found in the file.");
+  let done = saved.length;
   let failed = false;
-  const queue = u.lots.filter((l) => !have.has(l.row));
   await Promise.all(
     Array.from({ length: 6 }, async () => {
       for (let l = queue.shift(); l && !failed; l = queue.shift()) {
@@ -2161,6 +2167,7 @@ async function importAuctionLots(u: AuctionUpload, onProgress?: (done: number, t
           stk_source: u.file.slice(0, 200),
           stk_sale: l.sale.slice(0, 40),
           stk_saleno: l.saleNo.slice(0, 10),
+          stk_saledate: l.saleDate ? l.saleDate.slice(0, 10) : saleDate,
           stk_outturn: l.outturn.slice(0, 20),
           stk_grade: l.grade.slice(0, 20),
           stk_warehouse: l.warehouse.slice(0, 60),
@@ -2181,6 +2188,49 @@ async function importAuctionLots(u: AuctionUpload, onProgress?: (done: number, t
       }
     }),
   );
+}
+
+/* ---------- Weekly forecast period (saved separately from the stock take) ---------- */
+
+const WEEKLY_SELECT = ["stk_weekending", "stk_weekstart", "stk_snapshot", "stk_shipments", "stk_transfers", "stk_directlots", "stk_auctionlots", "stk_contractlines", "stk_savedby", "modifiedon"];
+async function loadWeeklyPeriod(weekending: string): Promise<WeeklyPeriodData | undefined> {
+  if (!weekending) return undefined;
+  const rows = (await all((o) => Stk_weeklyperiodsService.getAll(o), { select: WEEKLY_SELECT as never, filter: `stk_weekending eq ${weekending}` }, "read the weekly period").catch(() => [])) as unknown as Record<string, string>[];
+  if (!rows.length) return undefined;
+  const r = rows[0];
+  const j = (s?: string) => { try { return s ? JSON.parse(s) : []; } catch { return []; } };
+  return {
+    weekending: (r.stk_weekending ?? weekending).slice(0, 10),
+    weekstart: r.stk_weekstart?.slice(0, 10),
+    snapshot: r.stk_snapshot,
+    shipments: j(r.stk_shipments),
+    transfers: j(r.stk_transfers),
+    directLots: j(r.stk_directlots),
+    auctions: j(r.stk_auctionlots),
+    contractLines: j(r.stk_contractlines),
+    savedBy: r.stk_savedby,
+    savedAt: r.modifiedon,
+  };
+}
+
+async function saveWeeklyPeriod(p: WeeklyPeriodData): Promise<void> {
+  if (!p.weekending) throw new Error("Pick an XBS snapshot (its date is the week ending) before saving the weekly set.");
+  const existing = (await all((o) => Stk_weeklyperiodsService.getAll(o), { select: ["stk_weeklyperiodid"] as never, filter: `stk_weekending eq ${p.weekending}` }, "check the weekly period").catch(() => [])) as unknown as { stk_weeklyperiodid: string }[];
+  const body = {
+    stk_name: `Week ending ${p.weekending}`.slice(0, 100),
+    statecode: 0,
+    stk_weekending: p.weekending,
+    stk_weekstart: p.weekstart ?? null,
+    stk_snapshot: (p.snapshot ?? "").slice(0, 60),
+    stk_shipments: JSON.stringify(p.shipments ?? []),
+    stk_transfers: JSON.stringify(p.transfers ?? []),
+    stk_directlots: JSON.stringify(p.directLots ?? []),
+    stk_auctionlots: JSON.stringify(p.auctions ?? []),
+    stk_contractlines: JSON.stringify(p.contractLines ?? []),
+    stk_savedby: (p.savedBy ?? "").slice(0, 100),
+  };
+  if (existing.length) unwrap(await Stk_weeklyperiodsService.update(existing[0].stk_weeklyperiodid, body as never), "save weekly period");
+  else unwrap(await Stk_weeklyperiodsService.create(body as never), "save weekly period");
 }
 
 /* ---------- Shipment tracker (Trade / Logistics) ---------- */
@@ -3193,6 +3243,8 @@ const writable: DataSource = {
   importSubProducts,
   importDirectLots,
   importAuctionLots,
+  loadWeeklyPeriod,
+  saveWeeklyPeriod,
   planCounts,
   importCounts,
   importThirdPartyCount,

@@ -90,6 +90,21 @@ export interface CrossCheck {
   haveDirect: boolean;
 }
 
+/** A saved weekly period — the week's own movement/purchase inputs, persisted separately from the
+ *  monthly stock take (stk_weeklyperiod, keyed by week-ending). Stored as JSON per type. */
+export interface WeeklyPeriodData {
+  weekending: string;
+  weekstart?: string;
+  snapshot?: string;
+  shipments: ShipmentLine[];
+  transfers: TransferLine[];
+  directLots: DirectLot[];
+  auctions: AuctionPurchaseLot[];
+  contractLines: ContractLine[];
+  savedBy?: string;
+  savedAt?: string;
+}
+
 export interface WeeklyForecastInput {
   xbs: XbsLine[]; // the chosen XBS upload's lines (carry d = days in stock)
   snapshotDate: string; // the upload's snapshot date = week end / position date
@@ -226,7 +241,8 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
   };
 
   // Cross-check: bought (auction + direct in the week) vs what XBS shows arrived.
-  const auctionBought = r1(auctions.reduce((a, x) => a + b60(x.kg), 0));
+  // Window by the sale date when we have one; a lot with no date is this week's upload, so keep it.
+  const auctionBought = r1(auctions.filter((x) => !x.saleDate || inWeek(x.saleDate)).reduce((a, x) => a + b60(x.kg), 0));
   const directBought = r1(directLots.filter((d) => inWeek(d.receivedOn)).reduce((a, d) => a + b60(d.receivedKg || d.warrantKg || d.kg), 0));
   const bought = r1(auctionBought + directBought);
   const crosscheck: CrossCheck = {

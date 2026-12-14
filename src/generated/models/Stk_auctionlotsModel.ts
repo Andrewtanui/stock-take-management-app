@@ -31,6 +31,7 @@ export interface Stk_auctionlotsBase {
   stk_rownumber?: number;
   stk_sale?: string;
   stk_saleno?: string;
+  stk_saledate?: string;
   stk_source?: string;
   "stk_stocktake@odata.bind": string;
   stk_units?: number;

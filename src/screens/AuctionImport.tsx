@@ -15,6 +15,7 @@ export default function AuctionImport({ allowed }: { allowed: boolean }) {
   const store = useStore();
   const picker = useRef<HTMLInputElement>(null);
   const [upload, setUpload] = useState<AuctionUpload | null>(null);
+  const [saleDate, setSaleDate] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -33,7 +34,9 @@ export default function AuctionImport({ allowed }: { allowed: boolean }) {
     setError(null);
     setSaved(false);
     try {
-      setUpload(await readAuction(list[0]));
+      const up = await readAuction(list[0]);
+      setUpload(up);
+      setSaleDate(up.saleDate ?? "");
     } catch (e) {
       setUpload(null);
       setError(e instanceof Error ? e.message : String(e));
@@ -46,6 +49,7 @@ export default function AuctionImport({ allowed }: { allowed: boolean }) {
   const checks = [
     { ok: !!st, label: "A stock take to reconcile", detail: st ? `Loaded for ${st.title}.` : "Start the stock take first; the lots are loaded for it.", block: !st },
     { ok: !!upload?.sale, label: "Sale identified", detail: upload?.sale ? `Sale ${upload.sale}.` : "No sale number found in the file.", block: !!upload && !upload.sale },
+    { ok: !!saleDate, label: "Sale date", detail: saleDate ? `Bought ${saleDate}${upload?.saleDate ? " (from the file)" : ""}.` : "Set the sale date below — the weekly position needs it to know which week a lot was bought.", block: !!upload && !saleDate },
     { ok: lots.length > 0, label: "Lots found", detail: `${n(lots.length)} lots · ${n(outturns)} outturns · ${n(Math.round(bags))} bags.` },
     {
       ok: nonTp.length === 0,
@@ -123,17 +127,24 @@ export default function AuctionImport({ allowed }: { allowed: boolean }) {
               </li>
             ))}
           </ul>
+          <div className="field" style={{ marginTop: 8 }}>
+            <label htmlFor="auction-saledate">
+              <strong>Sale date</strong> <span className="muted small">— when the sale was held (the weekly position buckets purchases by it)</span>
+            </label>
+            <input id="auction-saledate" type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} />
+            {upload?.saleDate && <span className="muted small"> Prefilled from the file name — change it if the date is wrong.</span>}
+          </div>
           {allowed && (
             <button
               className="btn btn-primary"
-              disabled={!st || store.setup || !!progress}
+              disabled={!st || store.setup || !!progress || !saleDate}
               onClick={async () => {
-                const ok = await store.importAuctionLots(upload!, (d, total) => setProgress({ done: d, total }));
+                const ok = await store.importAuctionLots({ ...upload!, saleDate }, (d, total) => setProgress({ done: d, total }));
                 setProgress(null);
                 if (ok) setSaved(true);
               }}
             >
-              {progress ? `Loading… ${n(progress.done)} of ${n(progress.total)} lots` : "Load the auction purchase lots"}
+              {progress ? `Loading… ${n(progress.done)} of ${n(progress.total)} lots` : !saleDate ? "Set the sale date to load" : "Load the auction purchase lots"}
             </button>
           )}
         </>

@@ -143,6 +143,13 @@ export const dataSourcesInfo = {
     "dataSourceType": "Dataverse",
     "apis": {}
   },
+  "stk_weeklyperiods": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklyperiodid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
   "stk_directpurchases": {
     "tableId": "",
     "version": "",

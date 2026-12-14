@@ -16,6 +16,7 @@ import type { SubProductUpload } from "./subproducts-parse";
 import type { CountImportPlan, CountPreview, ImportOptions } from "./count-import";
 import type { DirectUpload } from "./direct-parse";
 import type { AuctionUpload, AuctionPurchaseLot } from "./auction-purchases-parse";
+import type { WeeklyPeriodData } from "./weekly-position";
 import type { ComtrasPosition, ContractJournal, DirectLots, ShipmentTracker, SubProductSet, TPExpectedLot, TPImportResult, XbsStuffingSet } from "./source/types";
 import type { TPCountUpload } from "./thirdparty-parse";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -61,10 +62,11 @@ export interface Person {
 }
 export const PEOPLE: Person[] = [
   { name: "Margaret Mburu", role: "Operations Admin", gate: "Operations Lead" },
-  { name: "Caroline Ngwambu", role: "Finance", gate: "Senior Accountant" },
-  { name: "Lucy Maundu", role: "Finance", gate: "Chief Accountant" },
-  { name: "Caroline Njambi", role: "Trading", gate: "Trading Admin Manager" },
   { name: "Luis Brian", role: "Warehouse Manager", gate: "Warehouse Manager" },
+  { name: "Judy Murimi", role: "Quality", gate: "Quality Manager" },
+  { name: "Francis Mugomba", role: "Logistics", gate: "Logistics Manager" },
+  { name: "Caroline Njambi", role: "Trading", gate: "Trade Admin Manager" },
+  { name: "Lucy Maundu", role: "Finance", gate: "Chief Accountant / Stock Controller" },
   { name: "Carol Muthama", role: "Finance", gate: "Country Finance Manager" },
   { name: "Andrew Tanui", role: "IT Admin" },
 ];
@@ -606,6 +608,21 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
           flash(`Couldn't load the auction purchase lots. ${e instanceof Error ? e.message : ""}`.trim());
           return false;
         });
+    },
+    /** Reads the saved weekly forecast period (by week-ending); separate from the stock take. */
+    loadWeeklyPeriod(weekending: string): Promise<WeeklyPeriodData | undefined> {
+      return source.loadWeeklyPeriod?.(weekending) ?? Promise.resolve(undefined);
+    },
+    /** Saves the week's forecast inputs under its week-ending; resolves true once saved. */
+    saveWeeklyPeriod(p: WeeklyPeriodData) {
+      if (!source.saveWeeklyPeriod) {
+        flash("Weekly periods are saved in Dataverse; this preview has nowhere to keep them.");
+        return Promise.resolve(false);
+      }
+      return source
+        .saveWeeklyPeriod({ ...p, savedBy: me })
+        .then(() => { flash(`Weekly set saved for week ending ${p.weekending}.`); return true; })
+        .catch((e: unknown) => { console.error(e); flash(`Couldn't save the weekly set. ${e instanceof Error ? e.message : ""}`.trim()); return false; });
     },
     /** Loads the shipment tracker for the active stock take; resolves true once it's saved. */
     importShipments(upload: ShipmentUpload, onProgress?: (done: number, total: number) => void) {

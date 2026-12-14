@@ -60,10 +60,17 @@ export const site = (c: SiteCode) => SITES.find((s) => s.code === c)!;
 
 /* ---------- roles & separation of duties ---------- */
 
-export const ROLES: Role[] = ["Operations Admin", "Warehouse Manager", "Trading", "Finance", "Logistics", "IT Admin"];
+export const ROLES: Role[] = ["Operations Admin", "Warehouse Manager", "Trading", "Finance", "Logistics", "Quality", "IT Admin"];
 
-/** A sign-off gate: one job title on Finance's signature block. */
-export type Gate = "Senior Accountant" | "Chief Accountant" | "Operations Lead" | "Trading Admin Manager" | "Warehouse Manager" | "Country Finance Manager";
+/** A sign-off gate: one job title on Finance's signature block (NKG 7-approver flow, Nov 2026). */
+export type Gate =
+  | "Operations Lead"
+  | "Warehouse Manager"
+  | "Quality Manager"
+  | "Logistics Manager"
+  | "Trade Admin Manager"
+  | "Chief Accountant / Stock Controller"
+  | "Country Finance Manager";
 
 export interface GateDef {
   gate: Gate;
@@ -78,16 +85,20 @@ export interface GateDef {
 }
 
 /**
- * Finance's signed month-end page (August 2026, signed 22 Sep): prepared, two reviews, three approvals,
- * the Country Finance Manager last because that signature certifies the position.
+ * NKG month-end sign-off (7-approver flow, Nov 2026): data input by the counters, then Operations Lead,
+ * then the four domain approvers concurrently (Warehouse, Quality, Logistics, Trade Admin), then the
+ * Chief Accountant / Stock Controller, and the Country Finance Manager last — that signature certifies
+ * the consolidated position. "Step" drives order: every gate of a step signs before the next step opens;
+ * within a step, any order (so step 2's four approvals run concurrently).
  */
 export const GATES: GateDef[] = [
-  { gate: "Senior Accountant", tier: "Prepared", step: 1, role: "Finance", person: "Caroline Ngwambu", signs: "The pack is complete: Level 1 and Level 2 done, bridge items supported" },
-  { gate: "Chief Accountant", tier: "Reviewed", step: 2, role: "Finance", person: "Lucy Maundu", signs: "The figures and the BRIC bridge" },
-  { gate: "Operations Lead", tier: "Reviewed", step: 2, role: "Operations Admin", person: "Margaret Mburu", signs: "Counts complete, variances and exceptions explained" },
-  { gate: "Trading Admin Manager", tier: "Approved", step: 3, role: "Trading", person: "Caroline Njambi", signs: "Contracts, blocks, afloat and longs" },
-  { gate: "Warehouse Manager", tier: "Approved", step: 3, role: "Warehouse Manager", person: "Luis Brian", signs: "Physical position by warehouse" },
-  { gate: "Country Finance Manager", tier: "Approved", step: 4, role: "Finance", person: "Carol Muthama", signs: "Certifies the stock position" },
+  { gate: "Operations Lead", tier: "Reviewed", step: 1, role: "Operations Admin", person: "Margaret Mburu", signs: "Validate coverage, instructions and count exceptions" },
+  { gate: "Warehouse Manager", tier: "Approved", step: 2, role: "Warehouse Manager", person: "Luis Brian", signs: "Physical position, stock movements and locations" },
+  { gate: "Quality Manager", tier: "Approved", step: 2, role: "Quality", person: "Judy Murimi", signs: "Grade, outturn identity, condition and non-conforming coffee" },
+  { gate: "Logistics Manager", tier: "Approved", step: 2, role: "Logistics", person: "Francis Mugomba", signs: "Third-party stock, deliveries, transit losses and afloat" },
+  { gate: "Trade Admin Manager", tier: "Approved", step: 2, role: "Trading", person: "Caroline Njambi", signs: "Commercial position, longs, direct purchases and BRIC related entries" },
+  { gate: "Chief Accountant / Stock Controller", tier: "Approved", step: 3, role: "Finance", person: "Lucy Maundu", signs: "Validate Level 1 and Level 2 reconciliations and adjustments" },
+  { gate: "Country Finance Manager", tier: "Approved", step: 4, role: "Finance", person: "Carol Muthama", signs: "Final approval of the consolidated stock take report" },
 ];
 
 /** Who signs each type of stock take. Ad hoc and 100% counts take a shorter chain. */
@@ -125,7 +136,7 @@ export const can = (role: Role, area: string) => PERMISSIONS.find((p) => p.area 
 /** A real user can hold several roles: an area is allowed if any of their roles grants it. */
 export const canAny = (roles: Role[], area: string) => roles.some((r) => can(r, area));
 /** Most-capable first, to pick one primary role for display and the comment-thread department. */
-export const ROLE_RANK: Role[] = ["IT Admin", "Operations Admin", "Finance", "Warehouse Manager", "Trading", "Logistics"];
+export const ROLE_RANK: Role[] = ["IT Admin", "Operations Admin", "Finance", "Warehouse Manager", "Trading", "Logistics", "Quality"];
 export const primaryRole = (roles: Role[]): Role | undefined => ROLE_RANK.find((r) => roles.includes(r)) ?? roles[0];
 
 /* ---------- stock takes & imports ---------- */

@@ -22,6 +22,8 @@ export interface AuctionPurchaseLot {
   sale: string;
   /** Just the sale number, e.g. "8". */
   saleNo: string;
+  /** The sale date (ISO yyyy-mm-dd), stamped from the file name / import screen; the week it was bought. */
+  saleDate?: string;
   outturn: string;
   grade: string;
   /** Raw warehouse string, e.g. "AGL--TEMP-0-0". */
@@ -41,7 +43,25 @@ export interface AuctionUpload {
   file: string;
   /** The sale(s) the file covers. */
   sale: string;
+  /** The sale date (ISO yyyy-mm-dd), if the file name carries one — else set on the import screen.
+   * The weekly position needs it to tell which week a lot was bought. */
+  saleDate?: string;
   lots: AuctionPurchaseLot[];
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** A sale date out of the file name, if any: "… december 01, 2026", "01-Dec-2026", "2026-12-01", "01.12.2026". */
+export function saleDateFromName(name: string): string | undefined {
+  const iso = (y: number, m: number, d: number) => (m >= 1 && m <= 12 && d >= 1 && d <= 31 ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : undefined);
+  let m = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(name); // 2026-12-01
+  if (m) return iso(+m[1], +m[2], +m[3]);
+  m = /([a-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/i.exec(name); // december 01, 2026
+  if (m) { const mo = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()); if (mo >= 0) return iso(+m[3], mo + 1, +m[2]); }
+  m = /(\d{1,2})[-\s]([a-z]{3,9})[-\s](\d{4})/i.exec(name); // 01-Dec-2026
+  if (m) { const mo = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()); if (mo >= 0) return iso(+m[3], mo + 1, +m[1]); }
+  m = /(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/.exec(name); // 01.12.2026 or 01/12/2026 (day-first)
+  if (m) return iso(+m[3], +m[2], +m[1]);
+  return undefined;
 }
 
 const HEADERS: Record<string, string[]> = {
@@ -132,5 +152,7 @@ export async function readAuction(file: File): Promise<AuctionUpload> {
   const lots = parseAuction(sheets);
   if (!lots.length) throw new Error(`${file.name} doesn't look like the auction allocation file (no detail sheet with OUTTURN, Warehouse and WEIGHT columns).`);
   const sale = [...new Set(lots.map((l) => l.sale).filter(Boolean))].join(", ");
-  return { file: file.name, sale, lots };
+  const saleDate = saleDateFromName(file.name);
+  if (saleDate) for (const l of lots) l.saleDate = saleDate;
+  return { file: file.name, sale, saleDate, lots };
 }

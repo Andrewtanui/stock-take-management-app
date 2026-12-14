@@ -172,6 +172,11 @@
           "logicalName": "stk_auctionlot",
           "isHidden": false
         },
+        "weeklyperiods": {
+          "entitySetName": "stk_weeklyperiods",
+          "logicalName": "stk_weeklyperiod",
+          "isHidden": false
+        },
         "xbsstuffings": {
           "entitySetName": "stk_xbsstuffings",
           "logicalName": "stk_xbsstuffing",
