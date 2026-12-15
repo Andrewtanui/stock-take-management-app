@@ -28,7 +28,7 @@ import type { AllocationData } from "./source/types";
 import type { AllocationChange, AllocationRun, CounterProfile, CountRow, Dept, Exception, Priority, RootCause, Site, SiteCode, Variance, XbsLine } from "./types";
 import { EVIDENCE_MARK, weightLossEvidence } from "./transfer-evidence";
 import type { TransferLine, WeighTicket } from "./transfers-parse";
-import { draftVariances, gradeKey, type CountFact, type EmptySite } from "./variance-rules";
+import { draftVariances, tagTransitVariances, gradeKey, type CountFact, type DispatchFact, type EmptySite } from "./variance-rules";
 import { siteResolver } from "./xbs-parse";
 
 /* ---------- how Level 1 reaches Dataverse ---------- */
@@ -166,6 +166,7 @@ export type LineRow = {
   stk_kg?: number;
   stk_countedon?: string;
   stk_isother?: boolean;
+  stk_role?: number;
   _stk_recount_value?: string;
   _createdby_value?: string;
 };
@@ -210,7 +211,7 @@ export const STACK_SELECT = ["stk_stackid", "stk_name", "_stk_site_value", "stk_
 export const LINE_SELECT = [
   "stk_countlineid", "stk_outturn", "stk_batch", "stk_grade", "_stk_stack_value", "_stk_site_value", "stk_bags", "stk_pocketbags", "stk_units", "stk_kg",
   "stk_reason", "stk_isfound", "stk_isother", "stk_countedon", "_createdby_value", "_stk_countsheet_value",
-  "stk_pocketkg", "stk_category", "_stk_recount_value",
+  "stk_pocketkg", "stk_category", "stk_role", "_stk_recount_value",
 ];
 
 /**
@@ -923,15 +924,22 @@ export async function runLevel1(db: Level1Db, stockTakeId: string): Promise<Leve
     const chunk = sheetIds.slice(i, i + 15);
     countRows.push(...(await db.list<LineRow>("stk_countlines", { select: LINE_SELECT, filter: chunk.map((id) => `_stk_countsheet_value eq ${id}`).join(" or ") })));
   }
+  // 100% (zero-out): the dispatch crew's counts are saved as count lines too (stk_role = Dispatch).
+  // Keep them as dispatch facts for the transit check, then leave them out of the engine so they aren't
+  // added to the receiver's physical count — otherwise the same lot counted out by dispatch and in by
+  // receive would roughly double it. Monthly/Ad hoc lines carry no role, so this is a no-op there.
+  const dispatchFacts: DispatchFact[] = countRows
+    .filter((c) => c.stk_role === 614500000)
+    .map((c) => ({ site: siteCode.get(c._stk_site_value!)!, batch: c.stk_batch ?? "", grade: c.stk_grade ?? "", units: c.stk_units ?? (c.stk_bags ?? 0) + (c.stk_pocketbags ?? 0), kg: Number(c.stk_kg ?? 0) }));
+  for (let i = countRows.length - 1; i >= 0; i--) if (countRows[i].stk_role === 614500000) countRows.splice(i, 1);
   const who = new Map(peopleRows.map((u) => [u.systemuserid, u.fullname ?? "Someone"]));
   const nm = (id?: string) => (id ? (who.get(id) ?? "Someone") : "");
 
-  // 1. variances from the count. 100% (zero-out): the monthly stack-by-stack engine doesn't apply —
-  // coffee moved on purpose, so it would flag every receive line. The 100% reconciliation (receiver
-  // vs XBS by outturn) and the location-change list live in the reports, not as variances/exceptions.
-  const is100 = active.stk_type === 614500001;
+  // 1. variances from the count — 100% (zero-out) takes now get variances and exceptions from the
+  // receive lines, the same as a Monthly count. (The dispatch lines were removed above, so the
+  // receiver's count is the physical truth that the engine reconciles against XBS by lot.)
   const { stackOf, submittedStacks, facts, emptySites } = level1Facts({ stackRows, countRows, recountRows, siteCode, nm });
-  const drafts = is100 ? [] : draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
+  const drafts = tagTransitVariances(draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites), dispatchFacts);
   await syncVariances(db, ctx, drafts, stackRows, countRows, siteIdOf, thirdParty);
 
   // 2. automatic decisions and blind recounts

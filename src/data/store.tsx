@@ -62,11 +62,11 @@ export interface Person {
 }
 export const PEOPLE: Person[] = [
   { name: "Margaret Mburu", role: "Operations Admin", gate: "Operations Lead" },
+  { name: "Caroline Nzisa", role: "Finance", gate: "Chief Accountant / Stock Controller" },
   { name: "Luis Brian", role: "Warehouse Manager", gate: "Warehouse Manager" },
   { name: "Judy Murimi", role: "Quality", gate: "Quality Manager" },
   { name: "Francis Mugomba", role: "Logistics", gate: "Logistics Manager" },
   { name: "Caroline Njambi", role: "Trading", gate: "Trade Admin Manager" },
-  { name: "Lucy Maundu", role: "Finance", gate: "Chief Accountant / Stock Controller" },
   { name: "Carol Muthama", role: "Finance", gate: "Country Finance Manager" },
   { name: "Andrew Tanui", role: "IT Admin" },
 ];
@@ -612,6 +612,14 @@ function useStoreState(source: DataSource, data: MgmtData, reload: () => void = 
     /** Reads the saved weekly forecast period (by week-ending); separate from the stock take. */
     loadWeeklyPeriod(weekending: string): Promise<WeeklyPeriodData | undefined> {
       return source.loadWeeklyPeriod?.(weekending) ?? Promise.resolve(undefined);
+    },
+    /** Earlier saved weeks of a period (for the weekly opening roll-forward). */
+    loadWeeklyPeriodsBetween(after: string, before: string): Promise<WeeklyPeriodData[]> {
+      return source.loadWeeklyPeriodsBetween?.(after, before) ?? Promise.resolve([]);
+    },
+    /** The prior month-end physical count (recount-resolved) — the weekly opening baseline. */
+    loadPriorMonthCount(beforeDate: string) {
+      return source.loadPriorMonthCount?.(beforeDate) ?? Promise.resolve(undefined);
     },
     /** Saves the week's forecast inputs under its week-ending; resolves true once saved. */
     saveWeeklyPeriod(p: WeeklyPeriodData) {

@@ -74,7 +74,7 @@ export const CHOICES = {
   stk_department: ["Department", ["Operations", "Warehouse", "Trading", "Finance", "Logistics", "Quality", "IT"]],
   // Finance's signature block (28 Oct 2026). The first four were Operations, Warehouse, Trading and
   // Finance; renamed in place, so 614500003 is still the last signature (it certifies and completes).
-  stk_gate: ["Sign-off gate", ["Operations Lead", "Warehouse Manager", "Trading Admin Manager", "Country Finance Manager", "Senior Accountant", "Chief Accountant"]],
+  stk_gate: ["Sign-off gate", ["Operations Lead", "Warehouse Manager", "Trade Admin Manager", "Country Finance Manager", "Senior Accountant", "Chief Accountant / Stock Controller", "Quality Manager", "Logistics Manager"]],
   stk_issuecategory: [
     "Problem category",
     ["App not working", "Network or saving", "Lot not on the list", "Tag missing or unreadable", "Stack blocked or unsafe", "Third-party staff not available", "Other"],

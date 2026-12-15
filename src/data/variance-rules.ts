@@ -349,3 +349,46 @@ export function draftVariances(
   }
   return drafts;
 }
+
+/** The dispatch crew's count of a lot, for the 100% (zero-out) transit check. */
+export interface DispatchFact {
+  site: SiteCode;
+  batch: string;
+  grade: string;
+  units: number;
+  kg: number;
+}
+
+/**
+ * 100% (zero-out) transit control. The drafts above are built from the RECEIVER's count (the physical
+ * truth at the destination); the dispatch crew's count is kept out so the count isn't doubled. But when
+ * the dispatch crew's count of a lot TIES the XBS book and the receiver's count does NOT, the shortfall
+ * or overage happened in transit between origin and destination — real coffee unaccounted, not a
+ * receiver miscount or a book error. Re-tag those drafts as "In transit" with the evidence so the
+ * supervisor decides them (auto-decide leaves "In transit" Open, never auto-accepted). No dispatch
+ * lines (Monthly / Ad hoc) ⇒ unchanged.
+ */
+export function tagTransitVariances(drafts: VarianceDraft[], dispatch: DispatchFact[]): VarianceDraft[] {
+  if (!dispatch.length) return drafts;
+  const key = (s: SiteCode, b: string, g: string) => `${s}||${b}|${gradeKey(g)}`;
+  const dispUnits = new Map<string, number>();
+  const dispKg = new Map<string, number>();
+  for (const d of dispatch) {
+    const k = key(d.site, d.batch, d.grade);
+    dispUnits.set(k, (dispUnits.get(k) ?? 0) + d.units);
+    dispKg.set(k, (dispKg.get(k) ?? 0) + d.kg);
+  }
+  return drafts.map((v) => {
+    const k = key(v.site, v.batch, v.grade);
+    if (!dispUnits.has(k)) return v;
+    const du = dispUnits.get(k)!;
+    const dk = dispKg.get(k) ?? 0;
+    const tiesXbs = du === v.expectedUnits && Math.abs(dk - v.expectedKg) < MATCH_TOLERANCE_KG;
+    const receiverDiffers = v.countedUnits !== v.expectedUnits || Math.abs(v.countedKg - v.expectedKg) >= MATCH_TOLERANCE_KG;
+    if (!tiesXbs || !receiverDiffers) return v;
+    const diff = v.countedUnits - v.expectedUnits;
+    const dir = diff < 0 ? "short" : "over";
+    const why = `Short / over in transit — dispatch confirms the book. The dispatch crew counted ${n(du)} bags / ${n(dk)} kg of ${v.outturn} out at origin, matching XBS (${n(v.expectedUnits)} bags / ${n(v.expectedKg)} kg), but the receiver counted ${n(v.countedUnits)} bags / ${n(v.countedKg)} kg — ${n(Math.abs(diff))} bags ${dir} in transit. For the supervisor: coffee unaccounted between origin and destination, not a book error.`;
+    return { ...v, cause: "In transit" as RootCause, why };
+  });
+}

@@ -282,6 +282,10 @@ export interface DataSource {
   loadWeeklyPeriod?(weekending: string): Promise<WeeklyPeriodData | undefined>;
   /** Saves (upserts) the week's forecast inputs under its week-ending, separate from the stock take. */
   saveWeeklyPeriod?(p: WeeklyPeriodData): Promise<void>;
+  /** Earlier saved weekly sets of a period (week-ending strictly between after and before), for roll-forward. */
+  loadWeeklyPeriodsBetween?(after: string, before: string): Promise<WeeklyPeriodData[]>;
+  /** The prior month-end physical count (recount-resolved), per warehouse×outturn in 60 kg bags — the weekly opening. */
+  loadPriorMonthCount?(beforeDate: string): Promise<{ take: { id: string; countDate: string }; count: { wh: SiteCode; outturn: string; bags: number }[] } | undefined>;
   decideSheet(id: string, status: SheetStatus, comment: string): Promise<void>;
   /** `to`: who does a blind recount (a different counter); defaults to whoever counted. */
   decideVariance(id: string, state: Variance["state"], cause: RootCause, to?: { id: string; name: string }): Promise<void>;

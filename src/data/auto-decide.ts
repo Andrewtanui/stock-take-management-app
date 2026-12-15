@@ -144,6 +144,15 @@ export function planAutoDecisions(
       add({ id: v.id, act: "accept", cause: "Third party not counted", rule: "Not counted on purpose",
         why: `Decided automatically (not counted on purpose): ${siteShort(v.site)} wasn't counted. XBS has ${n(v.expectedUnits)} units of ${v.outturn} there; carried to the reconciliation as a reconciling item.` });
 
+  // 100% (zero-out) transit: the dispatch crew's count of this lot ties the XBS book but the receiver's
+  // does not (tagged "In transit" in tagTransitVariances). Real coffee unaccounted between origin and
+  // destination — always the supervisor's call, never auto-accepted. Left Open with the evidence, and
+  // marked done here so no later rule (pocket/unit, materiality, recount) touches it.
+  for (const v of fresh)
+    if (v.cause === "In transit")
+      add({ id: v.id, act: "review", cause: "In transit", rule: "Short / over in transit",
+        why: v.suggestion || `${signed(v.countedUnits - v.expectedUnits)} units against XBS: the dispatch crew's count ties the book but the receiver's does not — in transit. For the supervisor to investigate.` });
+
   // A: moved. Same outturn on several lots whose differences net to about zero.
   const byOutturn = new Map<string, AutoVariance[]>();
   for (const v of fresh) if (!done.has(v.id)) byOutturn.set(v.outturn, [...(byOutturn.get(v.outturn) ?? []), v]);

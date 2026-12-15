@@ -112,9 +112,16 @@ export interface WeeklyForecastInput {
   shipmentLines?: ShipmentLine[]; // shipment tracker (Kenya Op PL) — bags stuffed out of Ibero
   transferLines?: TransferLine[]; // stock transfer instruction summary — recalls third party → Ibero
   contractLines?: ContractLine[]; // Comtras 537 journal — credit notes + corrections (adjustments)
-  auctions?: AuctionPurchaseLot[]; // cross-check only
-  directLots?: DirectLot[]; // cross-check only
+  auctions?: AuctionPurchaseLot[]; // this week's auction purchases (the inflow, in count mode)
+  directLots?: DirectLot[]; // this week's direct purchases (the inflow, in count mode)
   sites: SiteRef[];
+  /** Prior month-end physical count (recount-resolved), per warehouse×outturn in 60 kg bags. When
+   *  present, this is the OPENING (count mode) instead of the XBS days-in-stock split. */
+  priorCount?: { wh: Wh; outturn: string; bags: number }[];
+  /** The date of that month-end count (for the opening label). */
+  countDate?: string;
+  /** Earlier saved weeks in the period (count → this week): their net movement rolls into the opening. */
+  priorWeeks?: WeeklyPeriodData[];
 }
 
 export interface WeeklyForecast {
@@ -128,6 +135,35 @@ export interface WeeklyForecast {
   adjust: { creditNotes: number; corrections: number; lines: AdjustLine[] }; // breakdown of the adjustments leg
   undated: number; // lots with no days-in-stock (counted as opening) — honesty note
   totals: { opening: number; arrivals: number; blocked: number; shipments: number; transfers: number; adjustments: number; position: number };
+  /** "count" = opening is the prior month-end physical count (rolled forward); "xbs" = XBS days-in-stock. */
+  openingBasis: "count" | "xbs";
+  countDate?: string;
+  /** Physical position (count rolled forward) vs the current XBS book, per warehouse + total. */
+  physVsXbs: { wh: Wh; name: string; physical: number; xbs: number; variance: number }[];
+  physTotals: { physical: number; xbs: number; variance: number };
+}
+
+const CREDIT_DOCS = new Set([61, 65, 71, 75]);
+const CORR_DOCS = new Set([15, 25]);
+
+/** One saved week's NET movement per warehouse, in 60 kg bags (positive = stock added): purchases in,
+ *  shipments out, recalls move third party → Ibero, adjustments net at Ibero. Used to roll the opening
+ *  forward from the month-end count through the earlier weeks of the period. */
+export function periodNet(w: WeeklyPeriodData, sites: SiteRef[]): Map<Wh, number> {
+  const inW = (d?: string) => !!d && (!w.weekstart || d >= w.weekstart) && (!w.weekending || d <= w.weekending);
+  const isTP = new Map(sites.map((s) => [s.code as Wh, s.thirdParty]));
+  const ibr = (sites.find((s) => s.code === "IBR") ?? sites.find((s) => !s.thirdParty))?.code as Wh | undefined;
+  const net = new Map<Wh, number>();
+  const add = (wh: Wh | undefined, b: number) => { if (wh) net.set(wh, r1((net.get(wh) ?? 0) + b)); };
+  for (const a of w.auctions ?? []) if (!a.saleDate || inW(a.saleDate)) add(whOf(a.warehouse, sites), b60(a.kg));
+  for (const d of w.directLots ?? []) if (inW(d.receivedOn)) add(whOf((d as { warehouse?: string }).warehouse ?? "", sites) ?? ibr, b60(d.receivedKg || d.warrantKg || d.kg));
+  for (const sh of w.shipments ?? []) if (inW(sh.stuffedOn)) add(ibr, -(sh.bags || 0));
+  for (const tr of w.transfers ?? []) if (inW(tr.issuedOn ?? tr.receivedOn)) {
+    const src = whOf(tr.fromZone, sites);
+    if (src && (isTP.get(src) ?? false)) { const b = b60(tr.issuedKg || tr.receivedKg || tr.instructedKg); add(src, -b); add(ibr, b); }
+  }
+  for (const l of w.contractLines ?? []) if (inW(l.bookedOn) && (CREDIT_DOCS.has(l.docType) || CORR_DOCS.has(l.docType))) add(ibr, (l.buy60 || 0) - (l.sell60 || 0));
+  return net;
 }
 
 export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
@@ -159,6 +195,25 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
     else c.opening += bags; // arrived before the week
   }
 
+  // The current XBS book (whole snapshot, W + B) per warehouse — the comparison side for the
+  // physical-vs-XBS variance, captured before any leg manipulation below.
+  const xbsBook = new Map<Wh, number>();
+  for (const c of cells.values()) xbsBook.set(c.wh, r1((xbsBook.get(c.wh) ?? 0) + c.opening + c.arrivals + c.blocked));
+
+  // Count mode: the OPENING is the prior month-end physical count (recount-resolved), rolled forward by
+  // the net movement of the earlier weeks in the period; ARRIVALS are this week's purchases (auction +
+  // direct). The XBS days-in-stock split above is discarded (it stays as xbsBook for the comparison).
+  const useCount = (input.priorCount?.length ?? 0) > 0;
+  if (useCount) {
+    cells.clear();
+    for (const pc of input.priorCount!) cell(pc.wh, pc.outturn).opening = r1(cell(pc.wh, pc.outturn).opening + pc.bags);
+    for (const w of input.priorWeeks ?? []) for (const [wh, bags] of periodNet(w, sites)) {
+      const c = cell(wh, "· roll-forward"); c.opening = r1(c.opening + bags);
+    }
+    for (const a of auctions) if (!a.saleDate || inWeek(a.saleDate)) { const wh = whOf(a.warehouse, sites); if (wh) cell(wh, a.outturn).arrivals = r1(cell(wh, a.outturn).arrivals + b60(a.kg)); }
+    for (const d of directLots) if (inWeek(d.receivedOn)) { const wh = whOf(d.warehouse, sites) ?? "IBR"; cell(wh as Wh, d.outturn).arrivals = r1(cell(wh as Wh, d.outturn).arrivals + b60(d.receivedKg || d.warrantKg || d.kg)); }
+  }
+
   const allCells = [...cells.values()];
   for (const c of allCells) {
     c.position = r1(c.opening + c.arrivals + c.blocked - c.shipments + c.transfers + c.adjustments);
@@ -184,10 +239,13 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
   // Ibero only (third parties don't ship), so net at IBR. The XBS snapshot already EXCLUDES shipped
   // coffee, so shipments don't lower the position — they restore the true opening (opening += shipped),
   // closing the flow: opening + arrivals − shipments = position.
+  const ibrOf = () => warehouses.find((w) => w.wh === "IBR") ?? warehouses.find((w) => !w.thirdParty && w.wh !== "UNALLOC");
   const shipments = r1(shipmentLines.filter((l) => inWeek(l.stuffedOn)).reduce((a, l) => a + (l.bags || 0), 0));
   if (shipments) {
-    const ibr = warehouses.find((w) => w.wh === "IBR") ?? warehouses.find((w) => !w.thirdParty && w.wh !== "UNALLOC");
-    if (ibr) { ibr.shipments = shipments; ibr.opening = r1(ibr.opening + shipments); }
+    const ibr = ibrOf();
+    // XBS mode: the snapshot excludes shipped coffee, so add it back to opening (nets to 0). Count mode:
+    // the count still had it, so a shipment genuinely reduces the position (no opening add-back).
+    if (ibr) { ibr.shipments = shipments; if (!useCount) ibr.opening = r1(ibr.opening + shipments); }
   }
 
   // Transfers = recalls third party → Ibero, issued during the week. The recalled coffee left the third
@@ -201,7 +259,14 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
     if (!src || !(isTP.get(src) ?? false)) continue; // only recalls out of a third party
     const bags = b60(tr.issuedKg || tr.receivedKg || tr.instructedKg);
     const w = warehouses.find((x) => x.wh === src);
-    if (w) { w.transfers = r1(w.transfers - bags); w.opening = r1(w.opening + bags); recalled = r1(recalled + bags); }
+    if (w) {
+      w.transfers = r1(w.transfers - bags);
+      recalled = r1(recalled + bags);
+      // XBS mode: Ibero's snapshot already has the recalled coffee, so only restore the source opening.
+      // Count mode: the recall physically moves it from the third party to Ibero, so Ibero gains it.
+      if (!useCount) w.opening = r1(w.opening + bags);
+      else { const ibr = ibrOf(); if (ibr && ibr.wh !== w.wh) ibr.transfers = r1(ibr.transfers + bags); }
+    }
   }
 
   // Adjustments (reconciling layer): credit notes + corrections from the Comtras 537 journal, booked in
@@ -230,9 +295,14 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
   adjustLines.sort((a, b) => (a.date < b.date ? 1 : -1));
   const adjustment = r1(creditNotes + corrections);
   if (adjustment) {
-    const ibr = warehouses.find((w) => w.wh === "IBR") ?? warehouses.find((w) => !w.thirdParty && w.wh !== "UNALLOC");
-    if (ibr) { ibr.adjustments = adjustment; ibr.opening = r1(ibr.opening - adjustment); }
+    const ibr = ibrOf();
+    // XBS mode nets to 0 (already in the snapshot); count mode lets the adjustment change the position.
+    if (ibr) { ibr.adjustments = adjustment; if (!useCount) ibr.opening = r1(ibr.opening - adjustment); }
   }
+
+  // Count mode: shipments/transfers/adjustments really move the position, so recompute it from the legs
+  // (blocked is 0 in count mode — the physical count already includes milling WIP).
+  if (useCount) for (const w of warehouses) w.position = r1(w.opening + w.arrivals - w.shipments + w.transfers + w.adjustments);
 
   const sum = (f: (r: WhForecast) => number) => r1(warehouses.reduce((a, r) => a + f(r), 0));
   const totals = {
@@ -251,13 +321,31 @@ export function weeklyForecast(input: WeeklyForecastInput): WeeklyForecast {
   };
 
   const legs: Leg[] = [
-    { key: "opening", label: "Opening (start of week)", source: "XBS upload — lots in before the week", phase: 1, loaded: xbs.length > 0, sign: "base", bags: totals.opening },
-    { key: "arrivals", label: "Arrivals this week", source: "XBS days-in-stock (the week's receipts)", phase: 2, loaded: totals.arrivals !== 0, sign: "plus", bags: totals.arrivals },
+    { key: "opening", label: "Opening (start of week)", source: useCount ? `Prior month-end physical count${input.countDate ? ` (${input.countDate})` : ""}${(input.priorWeeks?.length ?? 0) ? ", rolled forward" : ""}` : "XBS upload — lots in before the week", phase: 1, loaded: useCount ? (input.priorCount?.length ?? 0) > 0 : xbs.length > 0, sign: "base", bags: totals.opening },
+    { key: "arrivals", label: useCount ? "Purchases this week" : "Arrivals this week", source: useCount ? "Auction + direct purchase files" : "XBS days-in-stock (the week's receipts)", phase: 2, loaded: totals.arrivals !== 0, sign: "plus", bags: totals.arrivals },
     { key: "blocked", label: "Blocked / milling (WIP)", source: "XBS — Blocked for Processing stock", phase: 1, loaded: totals.blocked !== 0, sign: "plus", bags: totals.blocked },
     { key: "shipments", label: "Shipments out", source: "Shipment tracker — Kenya Op P&L (stuffed, from Ibero)", phase: 3, loaded: shipments !== 0, sign: "minus", bags: totals.shipments },
     { key: "transfers", label: "Transfers (recalled to Ibero)", source: "Stock transfer instruction summary", phase: 4, loaded: recalled !== 0, sign: "net", bags: totals.transfers },
     { key: "adjustments", label: "Adjustments", source: "Credit notes + corrections (Comtras 537 journal)", phase: 5, loaded: adjustment !== 0, sign: "net", bags: totals.adjustments },
   ];
 
-  return { snapshotDate, weekStart, weekEnd, legs, warehouses, cells: allCells, crosscheck, adjust: { creditNotes, corrections, lines: adjustLines }, undated, totals };
+  // Physical position (this forecast's position per warehouse) vs the current XBS book — the gap now.
+  const nameOf = (wh: Wh) => (wh === UNALLOC ? "Unallocated" : sites.find((x) => x.code === wh)?.short ?? wh);
+  const whUnion = new Set<Wh>([...warehouses.map((w) => w.wh), ...xbsBook.keys()]);
+  const physVsXbs = [...whUnion]
+    .filter((wh) => wh !== UNALLOC)
+    .map((wh) => {
+      const physical = warehouses.find((w) => w.wh === wh)?.position ?? 0;
+      const xbs = r1(xbsBook.get(wh) ?? 0);
+      return { wh, name: nameOf(wh), physical, xbs, variance: r1(physical - xbs) };
+    })
+    .filter((r) => r.physical || r.xbs)
+    .sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance));
+  const physTotals = {
+    physical: r1(physVsXbs.reduce((a, r) => a + r.physical, 0)),
+    xbs: r1(physVsXbs.reduce((a, r) => a + r.xbs, 0)),
+    variance: r1(physVsXbs.reduce((a, r) => a + r.variance, 0)),
+  };
+
+  return { snapshotDate, weekStart, weekEnd, legs, warehouses, cells: allCells, crosscheck, adjust: { creditNotes, corrections, lines: adjustLines }, undated, totals, openingBasis: useCount ? "count" : "xbs", countDate: input.countDate, physVsXbs, physTotals };
 }

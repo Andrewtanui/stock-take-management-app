@@ -77,7 +77,7 @@ import {
   Stk_exceptionsstk_source,
   Stk_exceptionsstk_status,
 } from "../../generated/models/Stk_exceptionsModel";
-import { draftVariances } from "../variance-rules";
+import { draftVariances, tagTransitVariances, type DispatchFact } from "../variance-rules";
 import type {
   AuditEntry,
   BasketMap,
@@ -161,6 +161,7 @@ import { Stk_auctionlotsService } from "../../generated/services/Stk_auctionlots
 import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
 import { Stk_weeklyperiodsService } from "../../generated/services/Stk_weeklyperiodsService";
 import type { WeeklyPeriodData } from "../weekly-position";
+import { currentCounts } from "../reports";
 import { IBKYF11_HubaskstheStockAssistantService } from "../../generated/services/IBKYF11_HubaskstheStockAssistantService";
 import { Stk_kpisnapshotsService } from "../../generated/services/Stk_kpisnapshotsService";
 import { Stk_kpisnapshotsstk_status } from "../../generated/models/Stk_kpisnapshotsModel";
@@ -631,9 +632,18 @@ async function load(): Promise<MgmtData> {
     if (sheetId) ids.sheetStacks.set(sheetId, [...(ids.sheetStacks.get(sheetId) ?? []), st.stk_stackid]);
   }
   // Level 1 (level1.ts, shared with the server engine): variances from the count, then the automatic decisions.
+  // 100% (zero-out): the dispatch crew's counts are saved as count lines too (stk_role = Dispatch, 614500000).
+  // The engine reconciles the receiver's physical count against XBS, so leave the dispatch lines out of it —
+  // including them would roughly double the count. They stay in countRows for the returned snapshot (the
+  // transit-control report compares dispatch vs receive). Monthly/Ad hoc lines carry no role, so this is a no-op.
+  const engineLines = (countRows as unknown as LineRow[]).filter((c) => c.stk_role !== 614500000);
+  // Dispatch lines (100% only) kept as facts for the transit check below; no-op on Monthly/Ad hoc.
+  const dispatchFacts: DispatchFact[] = (countRows as unknown as LineRow[])
+    .filter((c) => c.stk_role === 614500000)
+    .map((c) => ({ site: siteCode.get(c._stk_site_value!)!, batch: c.stk_batch ?? "", grade: c.stk_grade ?? "", units: c.stk_units ?? (c.stk_bags ?? 0) + (c.stk_pocketbags ?? 0), kg: Number(c.stk_kg ?? 0) }));
   const { stackOf, submittedStacks, facts, emptySites } = level1Facts({
     stackRows: stackRows as unknown as StackRow[],
-    countRows: countRows as unknown as LineRow[],
+    countRows: engineLines,
     recountRows: recountRows as unknown as RecountRow[],
     siteCode,
     nm,
@@ -656,22 +666,22 @@ async function load(): Promise<MgmtData> {
   const freeze = (settingRows.find((s) => s.stk_name === "Level1Freeze")?.stk_value ?? "").trim();
   const frozen = freeze === "ALL" || freeze.split(/[,\s]+/).filter(Boolean).includes(active.stk_stocktakeid);
   const doLevel1 = runner.hubRuns && !frozen;
-  // 100% (zero-out): the monthly stack-by-stack variance engine doesn't apply — coffee moved on
-  // purpose, so comparing a lot to XBS at the stack it was counted on would flag every receive line.
-  // The 100% reconciliation (receiver vs XBS by outturn) and the location-change list are reports.
-  const is100 = ids.stockTakeType === "100% stock take";
-  const drafts = is100 ? [] : draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites);
-  if (doLevel1) await syncVariances(hubDb, ctx, drafts, stackRows as unknown as StackRow[], countRows as unknown as LineRow[], siteIdOf, thirdParty);
+  // 100% (zero-out) takes now get variances and exceptions from the receive lines, the same as a
+  // Monthly count (the dispatch lines were excluded above, so the receiver's count is the physical
+  // truth reconciled against XBS by lot). The receiver-vs-XBS-by-outturn and location-change views
+  // remain as reports alongside these.
+  const drafts = tagTransitVariances(draftVariances(facts, lines, submittedStacks, thirdParty, siteShort, emptySites), dispatchFacts);
+  if (doLevel1) await syncVariances(hubDb, ctx, drafts, stackRows as unknown as StackRow[], engineLines, siteIdOf, thirdParty);
 
   const allocation = await readAllocation(hubDb, active.stk_stocktakeid, settingRows, peopleRows, new Map([...ids.site.entries()].map(([c, id]) => [id, c])));
   allocation.openRecounts = openRecountsOf(recountRows as unknown as RecountRow[]);
 
   // A failure here (say, a role without rights to decide variances) must not stop the Hub loading.
-  const countComplete = countingComplete({ lines, stackRows: stackRows as unknown as StackRow[], emptySites, thirdParty, countLines: countRows.length });
+  const countComplete = countingComplete({ lines, stackRows: stackRows as unknown as StackRow[], emptySites, thirdParty, countLines: engineLines.length });
   const xbsByOutturn = new Map<string, number>();
   for (const l of lines) if (l.o) xbsByOutturn.set(l.o.toUpperCase(), (xbsByOutturn.get(l.o.toUpperCase()) ?? 0) + l.u);
   if (doLevel1)
-    await autoDecide(hubDb, ctx, facts, countRows as unknown as LineRow[], thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete, xbsByOutturn).catch((e: unknown) =>
+    await autoDecide(hubDb, ctx, facts, engineLines, thirdParty, siteCode, siteShort, l1.auto, allocation, countComplete, xbsByOutturn).catch((e: unknown) =>
       console.warn("Automatic variance decisions skipped:", e),
     );
   // Evidence on weight-loss exceptions from the XBS transfer and ticket reports, when loaded.
@@ -1131,7 +1141,9 @@ async function load(): Promise<MgmtData> {
     lines,
     stackRows: stackRows as unknown as StackRow[],
     emptySites,
-    counts,
+    // Receiver-only (100%): the dispatch crew's lines are left out of the close physical totals and
+    // the line-count check, so a zero-out take isn't double-counted. No-op on Monthly/Ad hoc.
+    counts: counts.filter((c) => c.role !== "dispatch"),
     variances,
     exceptions,
     countRows,
@@ -2233,6 +2245,58 @@ async function saveWeeklyPeriod(p: WeeklyPeriodData): Promise<void> {
   else unwrap(await Stk_weeklyperiodsService.create(body as never), "save weekly period");
 }
 
+/** Saved weekly sets whose week-ending falls in (after, before) — the earlier weeks of a period, so the
+ *  weekly opening can roll forward from the month-end count through them. */
+async function loadWeeklyPeriodsBetween(after: string, before: string): Promise<WeeklyPeriodData[]> {
+  if (!after || !before) return [];
+  const rows = (await all((o) => Stk_weeklyperiodsService.getAll(o), { select: WEEKLY_SELECT as never, filter: `stk_weekending gt ${after} and stk_weekending lt ${before}`, orderBy: ["stk_weekending asc"] as never }, "read earlier weekly sets").catch(() => [])) as unknown as Record<string, string>[];
+  const j = (s?: string) => { try { return s ? JSON.parse(s) : []; } catch { return []; } };
+  return rows.map((r) => ({
+    weekending: (r.stk_weekending ?? "").slice(0, 10),
+    weekstart: r.stk_weekstart?.slice(0, 10),
+    snapshot: r.stk_snapshot,
+    shipments: j(r.stk_shipments), transfers: j(r.stk_transfers), directLots: j(r.stk_directlots),
+    auctions: j(r.stk_auctionlots), contractLines: j(r.stk_contractlines), savedBy: r.stk_savedby, savedAt: r.modifiedon,
+  }));
+}
+
+/** The prior month-end PHYSICAL count (recount-resolved), per warehouse×outturn in 60 kg bags — the
+ *  opening for the weekly position. Reads the most recent closed Monthly take whose count date is before
+ *  `beforeDate` (read-only; separate from the live take). Returns [] if there is none. */
+async function loadPriorMonthCount(beforeDate: string): Promise<{ take: { id: string; countDate: string }; count: { wh: SiteCode; outturn: string; bags: number }[] } | undefined> {
+  if (!beforeDate) return undefined;
+  const CLOSED = "(stk_status eq 614500001 or stk_status eq 614500002 or stk_status eq 614500003)";
+  const takes = (await all((o) => Stk_stocktakesService.getAll(o), { select: ["stk_stocktakeid", "stk_countdate"] as never, filter: `stk_type eq 614500000 and ${CLOSED} and stk_countdate lt ${beforeDate}`, orderBy: ["stk_countdate desc"] as never }, "find the prior month-end take").catch(() => [])) as unknown as { stk_stocktakeid: string; stk_countdate?: string }[];
+  const take = takes[0];
+  if (!take) return undefined;
+  const siteRows = (await all((o) => Stk_sitesService.getAll(o), { select: ["stk_siteid", "stk_code"] as never, filter: undefined }, "read warehouses").catch(() => [])) as unknown as { stk_siteid: string; stk_code: string }[];
+  const siteCode = new Map(siteRows.map((s) => [s.stk_siteid, s.stk_code as SiteCode]));
+  const sheets = (await all((o) => Stk_countsheetsService.getAll(o), { select: ["stk_countsheetid"] as never, filter: `_stk_stocktake_value eq ${take.stk_stocktakeid}` }, "read prior count sheets").catch(() => [])) as unknown as { stk_countsheetid: string }[];
+  if (!sheets.length) return { take: { id: take.stk_stocktakeid, countDate: (take.stk_countdate ?? "").slice(0, 10) }, count: [] };
+  const lineChunks = await Promise.all(
+    chunks(sheets.map((s) => s.stk_countsheetid), 15).map((ids) =>
+      all((o) => Stk_countlinesService.getAll(o), { select: ["_stk_site_value", "_stk_stack_value", "stk_batch", "stk_outturn", "stk_grade", "stk_kg", "stk_countedon", "stk_isother", "_stk_recount_value"] as never, filter: orFilter("_stk_countsheet_value", ids) }, "read prior count lines").catch(() => []),
+    ),
+  );
+  const lines = lineChunks.flat() as unknown as Record<string, string | number>[];
+  const counts: CountRow[] = lines.map((c) => ({
+    site: siteCode.get(c._stk_site_value as string) as SiteCode, stack: (c._stk_stack_value as string) ?? "", batch: (c.stk_batch as string) ?? "",
+    outturn: (c.stk_outturn as string) ?? "", grade: (c.stk_grade as string) ?? "", bags: 0, pocketKg: 0, units: 0, kg: Number(c.stk_kg ?? 0),
+    by: "", countedOn: c.stk_countedon as string, found: false, other: !!c.stk_isother, recount: !!c._stk_recount_value,
+  }) as CountRow);
+  const resolved = currentCounts(counts.filter((c) => c.site));
+  const map = new Map<string, { wh: SiteCode; outturn: string; bags: number }>();
+  for (const c of resolved) {
+    if (c.other) continue;
+    const k = `${c.site}|${c.outturn}`;
+    const e = map.get(k) ?? { wh: c.site, outturn: c.outturn, bags: 0 };
+    e.bags += c.kg / 60;
+    map.set(k, e);
+  }
+  const count = [...map.values()].map((e) => ({ ...e, bags: Math.round(e.bags * 10) / 10 })).filter((e) => e.bags !== 0);
+  return { take: { id: take.stk_stocktakeid, countDate: (take.stk_countdate ?? "").slice(0, 10) }, count };
+}
+
 /* ---------- Shipment tracker (Trade / Logistics) ---------- */
 
 const SHIPMENT_SELECT = [
@@ -3245,6 +3309,8 @@ const writable: DataSource = {
   importAuctionLots,
   loadWeeklyPeriod,
   saveWeeklyPeriod,
+  loadWeeklyPeriodsBetween,
+  loadPriorMonthCount,
   planCounts,
   importCounts,
   importThirdPartyCount,

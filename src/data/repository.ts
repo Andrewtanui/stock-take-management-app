@@ -86,18 +86,18 @@ export interface GateDef {
 
 /**
  * NKG month-end sign-off (7-approver flow, Nov 2026): data input by the counters, then Operations Lead,
- * then the four domain approvers concurrently (Warehouse, Quality, Logistics, Trade Admin), then the
- * Chief Accountant / Stock Controller, and the Country Finance Manager last — that signature certifies
- * the consolidated position. "Step" drives order: every gate of a step signs before the next step opens;
- * within a step, any order (so step 2's four approvals run concurrently).
+ * the Operations Lead and the Chief Accountant / Stock Controller first, then the four domain approvers
+ * concurrently (Warehouse, Quality, Logistics, Trade Admin), and the Country Finance Manager last — that
+ * signature certifies the consolidated position. "Step" drives order: every gate of a step signs before
+ * the next step opens; within a step, any order (so step 3's four approvals run concurrently).
  */
 export const GATES: GateDef[] = [
   { gate: "Operations Lead", tier: "Reviewed", step: 1, role: "Operations Admin", person: "Margaret Mburu", signs: "Validate coverage, instructions and count exceptions" },
-  { gate: "Warehouse Manager", tier: "Approved", step: 2, role: "Warehouse Manager", person: "Luis Brian", signs: "Physical position, stock movements and locations" },
-  { gate: "Quality Manager", tier: "Approved", step: 2, role: "Quality", person: "Judy Murimi", signs: "Grade, outturn identity, condition and non-conforming coffee" },
-  { gate: "Logistics Manager", tier: "Approved", step: 2, role: "Logistics", person: "Francis Mugomba", signs: "Third-party stock, deliveries, transit losses and afloat" },
-  { gate: "Trade Admin Manager", tier: "Approved", step: 2, role: "Trading", person: "Caroline Njambi", signs: "Commercial position, longs, direct purchases and BRIC related entries" },
-  { gate: "Chief Accountant / Stock Controller", tier: "Approved", step: 3, role: "Finance", person: "Lucy Maundu", signs: "Validate Level 1 and Level 2 reconciliations and adjustments" },
+  { gate: "Chief Accountant / Stock Controller", tier: "Reviewed", step: 2, role: "Finance", person: "Caroline Nzisa", signs: "Validate Level 1 and Level 2 reconciliations and adjustments" },
+  { gate: "Warehouse Manager", tier: "Approved", step: 3, role: "Warehouse Manager", person: "Luis Brian", signs: "Physical position, stock movements and locations" },
+  { gate: "Quality Manager", tier: "Approved", step: 3, role: "Quality", person: "Judy Murimi", signs: "Grade, outturn identity, condition and non-conforming coffee" },
+  { gate: "Logistics Manager", tier: "Approved", step: 3, role: "Logistics", person: "Francis Mugomba", signs: "Third-party stock, deliveries, transit losses and afloat" },
+  { gate: "Trade Admin Manager", tier: "Approved", step: 3, role: "Trading", person: "Caroline Njambi", signs: "Commercial position, longs, direct purchases and BRIC related entries" },
   { gate: "Country Finance Manager", tier: "Approved", step: 4, role: "Finance", person: "Carol Muthama", signs: "Final approval of the consolidated stock take report" },
 ];
 

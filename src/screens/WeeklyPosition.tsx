@@ -12,7 +12,7 @@ import { exportReport } from "../data/excel";
 import type { ColKind } from "../data/reports";
 import { useStore } from "../data/store";
 import { Code, PageHead, Stat, n, signed } from "../ui/kit";
-import type { XbsLine } from "../data/types";
+import type { SiteCode, XbsLine } from "../data/types";
 
 const minus7 = (iso?: string) => {
   if (!iso) return "";
@@ -54,6 +54,8 @@ export default function WeeklyPosition() {
   const [readingCon, setReadingCon] = useState(false);
   const conPicker = useRef<HTMLInputElement>(null);
   const [savedWeek, setSavedWeek] = useState<WeeklyPeriodData | null>(null);
+  const [prior, setPrior] = useState<{ take: { id: string; countDate: string }; count: { wh: string; outturn: string; bags: number }[] } | null>(null);
+  const [priorWeeks, setPriorWeeks] = useState<WeeklyPeriodData[]>([]);
   const [saving, setSaving] = useState(false);
 
   // XBS uploads, newest first. The forecast reads ONE upload (default the latest / month-end).
@@ -85,6 +87,20 @@ export default function WeeklyPosition() {
     store.loadWeeklyPeriod(snapshot).then((w) => { if (live) setSavedWeek(w ?? null); }).catch(() => { if (live) setSavedWeek(null); });
     return () => { live = false; };
   }, [snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Opening basis: the prior month-end physical count (read-only), rolled forward through the earlier
+  // saved weeks of the period (week-ending after the count, before this week's start).
+  useEffect(() => {
+    let live = true;
+    if (!effStart) { setPrior(null); setPriorWeeks([]); return; }
+    store.loadPriorMonthCount(effStart).then((p) => {
+      if (!live) return;
+      setPrior(p ?? null);
+      if (p?.take.countDate) store.loadWeeklyPeriodsBetween(p.take.countDate, effStart).then((ws) => { if (live) setPriorWeeks(ws.filter((w) => (w.weekending ?? "") !== snapshot)); }).catch(() => { if (live) setPriorWeeks([]); });
+      else setPriorWeeks([]);
+    }).catch(() => { if (live) { setPrior(null); setPriorWeeks([]); } });
+    return () => { live = false; };
+  }, [effStart, snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chooseAuction = async (list: FileList | null) => {
     if (!list?.length) return;
@@ -200,6 +216,9 @@ export default function WeeklyPosition() {
     auctions,
     directLots,
     sites: SITES.map((s) => ({ code: s.code, name: s.name, short: s.short, thirdParty: s.thirdParty })),
+    priorCount: prior?.count.map((c) => ({ wh: c.wh as SiteCode, outturn: c.outturn, bags: c.bags })),
+    countDate: prior?.take.countDate,
+    priorWeeks,
   };
   const f = weeklyForecast(wfInput);
   const t = f.totals;
@@ -444,8 +463,8 @@ export default function WeeklyPosition() {
         <>
           <div className="stats">
             <Stat label="Position (week end)" value={n(t.position, 0)} note={`60 kg bags · ${snapshot}`} />
-            <Stat label="Opening (start of week)" value={n(t.opening, 0)} note={t.shipments > 0 ? `${effStart} · incl. shipped` : effStart} />
-            <Stat label="Arrivals this week" value={signed(t.arrivals, 0)} note="came in by days-in-stock" tone={t.arrivals > 0 ? "ok" : undefined} />
+            <Stat label="Opening (start of week)" value={n(t.opening, 0)} note={f.openingBasis === "count" ? `physical count ${f.countDate ?? ""}${priorWeeks.length ? " + prior weeks" : ""}` : t.shipments > 0 ? `${effStart} · incl. shipped` : effStart} tone={f.openingBasis === "count" ? "ok" : undefined} />
+            <Stat label={f.openingBasis === "count" ? "Purchases this week" : "Arrivals this week"} value={signed(t.arrivals, 0)} note={f.openingBasis === "count" ? "auction + direct" : "came in by days-in-stock"} tone={t.arrivals > 0 ? "ok" : undefined} />
             {t.blocked > 0 && <Stat label="Blocked / milling" value={n(t.blocked, 0)} note="in processing (WIP)" />}
             {t.shipments > 0 && <Stat label="Shipped out this week" value={signed(-t.shipments, 0)} note="stuffed from Ibero" tone="warn" />}
           </div>
@@ -509,6 +528,40 @@ export default function WeeklyPosition() {
             <p className="muted small">
               <Info size={14} aria-hidden /> These are the <b>in-month</b> checks from the Exception &amp; Variance Rules — problems you can fix now so they don't pile up at month-end. Count-only exceptions (weight loss, found-not-in-XBS, miscounts) still need the physical count.
             </p>
+          </section>
+
+          {/* ---- Physical vs XBS (the gap right now) ---- */}
+          <section className="panel">
+            <div className="row-between">
+              <h2 className="h3">Physical vs XBS <span className="muted small">· the gap right now</span></h2>
+              <span className={`small ${Math.abs(f.physTotals.variance) >= 1 ? (f.physTotals.variance < 0 ? "t-crit" : "t-warn") : "muted"}`}>{signed(f.physTotals.variance, 0)} bags</span>
+            </div>
+            <p className="muted small">
+              {f.openingBasis === "count"
+                ? `Physical position (opening = the ${f.countDate ?? "last"} month-end physical count${priorWeeks.length ? ", rolled forward through this month's earlier weeks" : ""}, plus this week's movements) against the current XBS book. The variance is how far the book sits from the floor now; at the count date it equals the reconciliation's net variance.`
+                : "No closed prior month-end count found, so opening falls back to the XBS days-in-stock split — load a snapshot after a closed Monthly take to anchor the opening on the physical count."}
+            </p>
+            {f.physVsXbs.length > 0 && (
+              <table className="table">
+                <thead><tr><th>Warehouse</th><th className="num">Physical</th><th className="num">XBS book</th><th className="num">Variance</th></tr></thead>
+                <tbody>
+                  {f.physVsXbs.map((r) => (
+                    <tr key={r.wh}>
+                      <td>{r.name}</td>
+                      <td className="num">{n(r.physical, 0)}</td>
+                      <td className="num">{n(r.xbs, 0)}</td>
+                      <td className={`num ${Math.abs(r.variance) >= 1 ? (r.variance < 0 ? "t-crit" : "t-warn") : ""}`}>{signed(r.variance, 0)}</td>
+                    </tr>
+                  ))}
+                  <tr className="total">
+                    <td><strong>Total</strong></td>
+                    <td className="num"><strong>{n(f.physTotals.physical, 0)}</strong></td>
+                    <td className="num"><strong>{n(f.physTotals.xbs, 0)}</strong></td>
+                    <td className="num"><strong>{signed(f.physTotals.variance, 0)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
           </section>
 
           {/* ---- The formula ---- */}
