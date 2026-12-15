@@ -150,6 +150,41 @@ export const dataSourcesInfo = {
     "dataSourceType": "Dataverse",
     "apis": {}
   },
+  "stk_weeklyshipments": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklyshipmentid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "stk_weeklytransfers": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklytransferid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "stk_weeklydirectlots": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklydirectlotid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "stk_weeklyauctionlots": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklyauctionlotid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "stk_weeklycontractlines": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "stk_weeklycontractlineid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
   "stk_directpurchases": {
     "tableId": "",
     "version": "",

@@ -29,6 +29,12 @@ Append/AppendTo follow automatically. Every user also needs the built-in **Basic
 | `stk_shipment` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_directlot` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_auctionlot` 🔒 |  | R | R | R | R | R | R | CR | R | R |
+| `stk_weeklyperiod` |  | CRWD | R | R | R | R | R |  | R | R |
+| `stk_weeklyshipment` |  | CRWD | R | R | R | R | R |  | R | R |
+| `stk_weeklytransfer` |  | CRWD | R | R | R | R | R |  | R | R |
+| `stk_weeklydirectlot` |  | CRWD | R | R | R | R | R |  | R | R |
+| `stk_weeklyauctionlot` |  | CRWD | R | R | R | R | R |  | R | R |
+| `stk_weeklycontractline` |  | CRWD | R | R | R | R | R |  | R | R |
 | `stk_xbsstuffing` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_subproduct` 🔒 |  | R | R | R | R | R | R | CR | R | R |
 | `stk_transferline` 🔒 |  | R | R | R | R | R | R | CR | R | R |

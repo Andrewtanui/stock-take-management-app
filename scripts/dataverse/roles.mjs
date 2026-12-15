@@ -47,6 +47,11 @@ const READ_ALL_MGMT = {
   stk_allocationrun: "R",
   stk_reconitem: "R",
   stk_weeklyperiod: "R",
+  stk_weeklyshipment: "R",
+  stk_weeklytransfer: "R",
+  stk_weeklydirectlot: "R",
+  stk_weeklyauctionlot: "R",
+  stk_weeklycontractline: "R",
   stk_kpisnapshot: "R",
   stk_enginerun: "R", // when the Level 1 engine last ran (Hub status)
   Note: "R", // photos on count lines and problem reports
@@ -79,6 +84,11 @@ export const ROLES = [
       stk_allocationrun: "CRW", // random counter allocation: generate, swap, publish
       stk_reconitem: "CRWD", // BRIC bridge items (with Finance)
       stk_weeklyperiod: "CRWD", // weekly forecast inputs, saved per week (separate from the stock take)
+      stk_weeklyshipment: "CRWD", // weekly files materialised as rows for Power BI / Fabric (re-saved per week)
+      stk_weeklytransfer: "CRWD",
+      stk_weeklydirectlot: "CRWD",
+      stk_weeklyauctionlot: "CRWD",
+      stk_weeklycontractline: "CRWD",
       stk_countsheet: "RWA",
       stk_stack: "CRW",
       stk_recount: "CRWA",

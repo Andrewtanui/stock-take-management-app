@@ -1,13 +1,15 @@
 # Dataverse schema — IBKY Stock Take
 
 Status: **live in three environments** — the Pathways **development** environment (built 9 Oct 2026; last schema
-change Dec 2026: six **"Lot not on the list"** columns on 20 `stk_issue` — `stk_outturn`, `stk_grade`,
+change 15 Dec 2026: seven tables for the weekly position and auction lots — 35 `stk_auctionlot`, 36 `stk_weeklyperiod`
+and its five writable child line tables 37–41 (see **Weekly position tables** below), so Power BI / Fabric reads each
+week's uploaded files as rows instead of unpacking JSON; before that, six **"Lot not on the list"** columns on 20 `stk_issue` — `stk_outturn`, `stk_grade`,
 `stk_location`, `stk_bags`, `stk_pocketkg`, `stk_addedtocount` — so a counter's found lot is captured and a
 supervisor can add it to the count; before that, 4 Nov 2026 added tables 33 `stk_transferline` and 34
 `stk_weighticket`, XBS's stock transfers and weighbridge tickets), **NKG_Demo** (last updated 5 Nov: same tables, choices, roles, sites and apps as dev, including tables
 33-34, their roles and the Hub's two new data sources) and, since this week's user-acceptance test, **NKG East
 Africa (EA)** — the live NKG tenant (automation account `automation.nkgea@nkg.coffee`), which also holds Jones'
-agent engine on its own separate 47 `ibky_` tables alongside our 35 `stk_` tables. All three environments carry the
+agent engine on its own separate 47 `ibky_` tables alongside our 42 `stk_` tables. All three environments carry the
 same `stk_` schema described here. Only in dev so far: nothing.
 
 Data in dev & NKG_Demo, as of 5 Nov 2026:
@@ -133,6 +135,7 @@ October only.
 | 32 | `stk_zone` XBS zone (location master, XBS "Zone" report) | Org | Importer (**create only**) | everyone | 12,827 (report of 15 Oct, loaded 2 Nov) |
 | 33 | `stk_transferline` XBS transfer line (Stock Transfer Instruction Summary) | Org | Importer (**create only**) | mgmt roles | 793 (October) |
 | 34 | `stk_weighticket` Weighbridge ticket (XBS Ticket Summary) | Org | Importer (**create only**) | mgmt roles | 75 (October) |
+| 35 | `stk_auctionlot` Auction purchase lot (auction allocation) | Org | Importer (**create only**) | mgmt roles | per sale |
 | | **Mapping** | | | | |
 | 7 | `stk_basketmap` Basket mapping | Org | via approved change only | everyone | 72 |
 | 8 | `stk_outturnmap` Outturn mapping | Org | via approved change only | everyone | 0 |
@@ -158,6 +161,13 @@ October only.
 | | **Other** | | | | |
 | 19 | `stk_directpurchase` Direct purchase | Org | Trading | mgmt roles | 0 |
 | 20 | `stk_issue` Problem report | User (= raiser) | Counter (create); Ops/IT (triage) | raiser: own; mgmt: all | 0 |
+| | **Weekly position** (writable; re-saved each week, no stock-take link) | | | | |
+| 36 | `stk_weeklyperiod` Weekly period | Org | Ops Admin (upsert per week) | mgmt roles, STK Engine | per week |
+| 37 | `stk_weeklyshipment` Weekly shipment line | Org | Ops Admin (replaced on save) | mgmt roles, STK Engine | per week |
+| 38 | `stk_weeklytransfer` Weekly transfer line | Org | Ops Admin (replaced on save) | mgmt roles, STK Engine | per week |
+| 39 | `stk_weeklydirectlot` Weekly direct lot | Org | Ops Admin (replaced on save) | mgmt roles, STK Engine | per week |
+| 40 | `stk_weeklyauctionlot` Weekly auction lot | Org | Ops Admin (replaced on save) | mgmt roles, STK Engine | per week |
+| 41 | `stk_weeklycontractline` Weekly contract line (537) | Org | Ops Admin (replaced on save) | mgmt roles, STK Engine | per week |
 
 Org-owned = shared data with no per-person ownership. User-owned = rows belong
 to a person, so "counters see only their own" is enforced by role depth (User
@@ -900,6 +910,56 @@ weights repeated). The report has no "Generated On" line: its time is read from 
 | `stk_stocktake` | Lookup → stk_stocktake | Required |
 | `stk_key` AK | Text 60 | `<yyyymmddhhmm UTC>\|<ticket>` |
 
+### 35. `stk_auctionlot` — Auction purchase lot (auction allocation, locked; added 12 Dec 2026)
+The "Auction NN template — basket allocations" workbook (`template` sheet): one row per lot bought at a Nairobi
+Coffee Exchange sale — the week's auction purchases. Auction coffee lands in a third-party warehouse first, so these
+feed the **"auction in dispatch"** reconciling rule (purchased lots not yet counted at the third party = coffee in
+dispatch). Loaded on the XBS import page, create-only, **sale-aware**: one upload per sale, re-uploading the same
+sale adds nothing.
+
+| Column | Type | Notes |
+|---|---|---|
+| `stk_name` PK | Text 100 | "<outturn> <grade> · sale <saleNo>" |
+| `stk_stocktake` | Lookup (required) | |
+| `stk_rownumber` | Whole number | Order in the upload |
+| `stk_sale` / `stk_saleno` / `stk_saledate` | Text 40 / Text 10 / Date | Sale as written ("2026/2027-8"), sale number ("8"), date the sale was held |
+| `stk_source` | Text 200 | File |
+| `stk_outturn` / `stk_grade` / `stk_warehouse` / `stk_mktagent` | Text | Lot, grade, third-party warehouse, market agent |
+| `stk_bags` / `stk_pocketkg` / `stk_kg` / `stk_units` | Decimal / Decimal / Decimal / Whole number | Bags, pocket (kg), kg bought, units |
+| `stk_quality` / `stk_buyer` | Text 60 | Basket allocation and buyer |
+
+Alternate key: **`[stk_stocktake, stk_saleno, stk_rownumber]`**.
+
+### Weekly position tables (added 15 Dec 2026)
+The Hub's **Weekly Position** page persists each week's uploaded files, **separate from any stock take**. Table 36
+`stk_weeklyperiod` is one writable row per week (keyed by week-ending = the XBS snapshot date); it still holds the
+raw files as JSON columns for the Hub's own roll-forward, **and** on every save its five child tables (37–41) are
+rewritten so Power BI / Fabric reads the lines as rows without unpacking JSON. A week is saved **whole** — on each
+save the week's child rows are deleted and re-created. Full column list for the pipeline:
+[weekly-tables-for-fabric.md](weekly-tables-for-fabric.md).
+
+### 36. `stk_weeklyperiod` — Weekly period (writable; added 13 Dec 2026)
+| Column | Type | Notes |
+|---|---|---|
+| `stk_name` PK | Text 100 | "Week ending <date>" |
+| `stk_weekending` AK | Date | The week (= the XBS snapshot date); **alternate key**, one row per week |
+| `stk_weekstart` / `stk_snapshot` | Date / Text 60 | Week start; the XBS snapshot import it was built from |
+| `stk_shipments` / `stk_transfers` / `stk_directlots` / `stk_auctionlots` / `stk_contractlines` | Memo (1,000,000) | The week's files as JSON (the Hub's own roll-forward reads these; redundant for reporting now the child tables exist) |
+| `stk_savedby` | Text 100 | Who saved the week |
+
+### 37–41. Weekly line tables — children of `stk_weeklyperiod` (writable; added 15 Dec 2026)
+Each is a required child of `stk_weeklyperiod` with the alternate key **`[stk_weeklyperiod, stk_rownumber]`**, plus
+`stk_name` (display label), `stk_rownumber` (row in the source file) and `statecode`. Column names mirror the matching
+snapshot tables; `stk_side` on 41 is kept as **plain text** ("Customer"/"Supplier"), not the choice the snapshot uses.
+
+| # | Table | Mirrors | Key business columns |
+|---|---|---|---|
+| 37 | `stk_weeklyshipment` | `stk_shipment` | salescontract, purchasecontract, si, buyer, bags, qualitycode, quality, packaging, destination, contractdate, stuffedon, sailedon, etapod, bl, vessel, status, usdvalue |
+| 38 | `stk_weeklytransfer` | `stk_transferline` | instruction, type, instructedon, outturn, batch, grade, fromzone, tozone, instructedkg, issuedkg, issuedon, receivedkg, receivedon, gainkg, missingkg, balancekg, status, ticket |
+| 39 | `stk_weeklydirectlot` | `stk_directlot` | sheet, contract, contractdate, grower, outturn, grade, bags, pocketkg, kg, cert, primary, secondary, warrant, warrantkg, receivedkg, warehouse, receivedon |
+| 40 | `stk_weeklyauctionlot` | `stk_auctionlot` (the purchase shape) | sale, saleno, saledate, outturn, grade, warehouse, mktagent, bags, pocketkg, kg, quality, buyer |
+| 41 | `stk_weeklycontractline` | `stk_contractinvoice` (537) | side *(text)*, account, counterparty, profile, bookedon, voucherdate, voucher, doctype, purchasecontract, purchasecontractdate, salescontract, salescontractdate, buybags, buykg, buy60, buyvalue, sellbags, sellkg, sell60, sellvalue |
+
 ## Relationships (summary)
 
 ```
@@ -921,7 +981,8 @@ stk_stocktake 1─* stk_kpisnapshot
 stk_stocktake 1─* stk_enginerun
 stk_stocktake 1─* stk_contractinvoice
 stk_stocktake 1─* stk_shipment / stk_directlot / stk_xbsstuffing / stk_subproduct
-stk_stocktake 1─* stk_transferline / stk_weighticket
+stk_stocktake 1─* stk_transferline / stk_weighticket / stk_auctionlot
+stk_weeklyperiod 1─* stk_weeklyshipment / stk_weeklytransfer / stk_weeklydirectlot / stk_weeklyauctionlot / stk_weeklycontractline
 stk_exception 1─* stk_comment *─0..1 stk_stocktake          (or stk_variance 1─* stk_comment)
 stk_stocktake 1─* stk_allocationrun 1─* stk_assignment
 stk_counterprofile *─1 systemuser
@@ -940,11 +1001,12 @@ closed/superseded, not deleted.
 | **STK Trading** | Direct purchases, exceptions, mapping requests. Comments (create only). Sign Trading gate. |
 | **STK Finance** | Decide mapping changes, variances. Reconciling items (create/edit/delete). Comments (create only). Sign Finance gate. |
 | **STK IT Admin** | Sites, pack types, settings, users. |
-| **STK Importer** | **Create only** on `stk_xbsline`, `stk_zone`, `stk_comtrasposition`, `stk_contractinvoice`, `stk_shipment`, `stk_directlot`, `stk_xbsstuffing`, `stk_subproduct`; Create + Write on `stk_xbsimport`. Given with Ops Admin and IT Admin. |
+| **STK Importer** | **Create only** on `stk_xbsline`, `stk_zone`, `stk_comtrasposition`, `stk_contractinvoice`, `stk_shipment`, `stk_directlot`, `stk_xbsstuffing`, `stk_subproduct`, `stk_auctionlot`; Create + Write on `stk_xbsimport`. Given with Ops Admin and IT Admin. |
+| **Weekly position** | `stk_weeklyperiod` and its five child line tables (`stk_weekly{shipment,transfer,directlot,auctionlot,contractline}`) are **read** for every mgmt role + STK Engine, and **full (create/write/delete)** for Ops Admin — the Weekly Position save upserts the period and replaces its child rows. |
 | **STK Level 1 Engine** | For the server engine stk-level1 (application user), active only when `Level1Runs` = Engine: create/update variances, recounts (assign), exceptions (assign), the stock take's count close and summary, its PDF note and `stk_enginerun`; reads all `stk_` tables and users. Never deletes. Added 26 Oct. |
 | **STK Engine** | For the Stock Assistant's engine (application user "IBKY Refresh (Azure Automation)", not a person): read every `stk_` table; create, update and assign `stk_exception` (its own rule exceptions, upsert on `stk_rulekey`, owned by the department head); full rights on the `ibky_` tables where that solution is installed. Added 26 Oct. |
 
-No role has Write or Delete on `stk_xbsline`, `stk_zone`, `stk_comtrasposition`, `stk_contractinvoice`, `stk_shipment`, `stk_directlot`, `stk_xbsstuffing`, `stk_comment` or `stk_subproduct`.
+No role has Write or Delete on `stk_xbsline`, `stk_zone`, `stk_comtrasposition`, `stk_contractinvoice`, `stk_shipment`, `stk_directlot`, `stk_xbsstuffing`, `stk_comment`, `stk_subproduct` or `stk_auctionlot`.
 Full privilege matrix: [security-roles.md](security-roles.md).
 **Caveat:** System Administrators bypass roles. The lock is also enforced in the
 apps; proving the role lock itself needs a non-admin test user (Stage 5).
@@ -1027,6 +1089,12 @@ Rules that make a report match the Hub and Finance's signed figures:
 15. **Stock Assistant tables (`ibky_`):** in dev, Jones's engine publishes its snapshot
    tables from these `stk_` tables from the October count on; August and September in the
    `ibky_` tables are its own history.
+16. **Weekly position:** read the child line tables `stk_weekly{shipment,transfer,directlot,auctionlot,contractline}`
+   (36–41), not the JSON columns on `stk_weeklyperiod`. Join each to `stk_weeklyperiod` on `_stk_weeklyperiod_value`
+   (`Dim_WeeklyPeriod` gives the week name, dates, snapshot and saved-by). Grain = period + `stk_rownumber`; a week's
+   rows are replaced whole on each save, and all rows are `statecode` 0. `stk_side` on `stk_weeklycontractline` is
+   plain text, no optionset decode. The shipment/transfer/direct files are the whole current tracker (not only this
+   week's lines). Full column list: [weekly-tables-for-fabric.md](weekly-tables-for-fabric.md).
 
 ## Settings (stk_setting)
 

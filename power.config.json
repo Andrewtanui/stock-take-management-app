@@ -177,6 +177,31 @@
           "logicalName": "stk_weeklyperiod",
           "isHidden": false
         },
+        "weeklyshipments": {
+          "entitySetName": "stk_weeklyshipments",
+          "logicalName": "stk_weeklyshipment",
+          "isHidden": false
+        },
+        "weeklytransfers": {
+          "entitySetName": "stk_weeklytransfers",
+          "logicalName": "stk_weeklytransfer",
+          "isHidden": false
+        },
+        "weeklydirectlots": {
+          "entitySetName": "stk_weeklydirectlots",
+          "logicalName": "stk_weeklydirectlot",
+          "isHidden": false
+        },
+        "weeklyauctionlots": {
+          "entitySetName": "stk_weeklyauctionlots",
+          "logicalName": "stk_weeklyauctionlot",
+          "isHidden": false
+        },
+        "weeklycontractlines": {
+          "entitySetName": "stk_weeklycontractlines",
+          "logicalName": "stk_weeklycontractline",
+          "isHidden": false
+        },
         "xbsstuffings": {
           "entitySetName": "stk_xbsstuffings",
           "logicalName": "stk_xbsstuffing",

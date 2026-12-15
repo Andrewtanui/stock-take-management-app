@@ -160,6 +160,11 @@ import type { DirectLot, DirectUpload } from "../direct-parse";
 import { Stk_auctionlotsService } from "../../generated/services/Stk_auctionlotsService";
 import type { AuctionUpload, AuctionPurchaseLot } from "../auction-purchases-parse";
 import { Stk_weeklyperiodsService } from "../../generated/services/Stk_weeklyperiodsService";
+import { Stk_weeklyshipmentsService } from "../../generated/services/Stk_weeklyshipmentsService";
+import { Stk_weeklytransfersService } from "../../generated/services/Stk_weeklytransfersService";
+import { Stk_weeklydirectlotsService } from "../../generated/services/Stk_weeklydirectlotsService";
+import { Stk_weeklyauctionlotsService } from "../../generated/services/Stk_weeklyauctionlotsService";
+import { Stk_weeklycontractlinesService } from "../../generated/services/Stk_weeklycontractlinesService";
 import type { WeeklyPeriodData } from "../weekly-position";
 import { currentCounts } from "../reports";
 import { IBKYF11_HubaskstheStockAssistantService } from "../../generated/services/IBKYF11_HubaskstheStockAssistantService";
@@ -2225,6 +2230,30 @@ async function loadWeeklyPeriod(weekending: string): Promise<WeeklyPeriodData | 
   };
 }
 
+/** A weekly child set (stk_weekly* row) service: just what materialiseWeekly needs. */
+type WeeklyChildService = {
+  getAll: (o: IGetAllOptions) => Promise<IOperationResult<unknown[]>>;
+  create: (r: never) => Promise<IOperationResult<unknown>>;
+  delete: (id: string) => Promise<void>;
+};
+
+/** Replace one weekly period's child rows (one table) with `rows`: a week is saved whole, so drop the
+ *  old rows and write the current set. Each row is bound to the period and activated here. */
+async function materialiseWeekly(svc: WeeklyChildService, idField: string, periodId: string, rows: Record<string, unknown>[]): Promise<void> {
+  const existing = (await all((o) => svc.getAll(o), { select: [idField] as never, filter: `_stk_weeklyperiod_value eq ${periodId}` }, "read the week's lines").catch(() => [])) as unknown as Record<string, string>[];
+  for (let i = 0; i < existing.length; i += 6) await Promise.all(existing.slice(i, i + 6).map((e) => svc.delete(e[idField])));
+  const bound = bind("stk_weeklyperiods", periodId);
+  const queue = rows.slice();
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      for (let r = queue.shift(); r; r = queue.shift()) {
+        const res = await svc.create({ ...r, statecode: 0, "stk_weeklyperiod@odata.bind": bound } as never);
+        if (!res.success && !isDuplicateKey(res.error)) unwrap(res, "save a weekly line");
+      }
+    }),
+  );
+}
+
 async function saveWeeklyPeriod(p: WeeklyPeriodData): Promise<void> {
   if (!p.weekending) throw new Error("Pick an XBS snapshot (its date is the week ending) before saving the weekly set.");
   const existing = (await all((o) => Stk_weeklyperiodsService.getAll(o), { select: ["stk_weeklyperiodid"] as never, filter: `stk_weekending eq ${p.weekending}` }, "check the weekly period").catch(() => [])) as unknown as { stk_weeklyperiodid: string }[];
@@ -2241,8 +2270,126 @@ async function saveWeeklyPeriod(p: WeeklyPeriodData): Promise<void> {
     stk_contractlines: JSON.stringify(p.contractLines ?? []),
     stk_savedby: (p.savedBy ?? "").slice(0, 100),
   };
-  if (existing.length) unwrap(await Stk_weeklyperiodsService.update(existing[0].stk_weeklyperiodid, body as never), "save weekly period");
-  else unwrap(await Stk_weeklyperiodsService.create(body as never), "save weekly period");
+  // Upsert the period row (it keeps the JSON columns the app's own load / roll-forward reads) ...
+  let periodId: string;
+  if (existing.length) {
+    periodId = existing[0].stk_weeklyperiodid;
+    unwrap(await Stk_weeklyperiodsService.update(periodId, body as never), "save weekly period");
+  } else {
+    periodId = (unwrap(await Stk_weeklyperiodsService.create(body as never), "save weekly period") as unknown as { stk_weeklyperiodid: string }).stk_weeklyperiodid;
+  }
+  // ... then materialise each array as child rows so Power BI / Fabric reads them without unpacking JSON.
+  const r2 = (x?: number) => Math.round((x ?? 0) * 100) / 100;
+  const d = (iso?: string) => iso || null;
+  await materialiseWeekly(Stk_weeklyshipmentsService, "stk_weeklyshipmentid", periodId,
+    (p.shipments ?? []).map((l) => ({
+      stk_name: `${l.salesContract || l.si || "Shipment"} · row ${l.row}`.slice(0, 100),
+      stk_rownumber: l.row,
+      stk_salescontract: (l.salesContract ?? "").slice(0, 20),
+      stk_purchasecontract: (l.purchaseContract ?? "").slice(0, 40),
+      stk_si: (l.si ?? "").slice(0, 20),
+      stk_buyer: (l.buyer ?? "").slice(0, 100),
+      stk_bags: r2(l.bags),
+      stk_qualitycode: (l.qualityCode ?? "").slice(0, 10),
+      stk_quality: (l.quality ?? "").slice(0, 100),
+      stk_packaging: (l.packaging ?? "").slice(0, 60),
+      stk_destination: (l.destination ?? "").slice(0, 60),
+      stk_contractdate: d(l.contractDate),
+      stk_stuffedon: d(l.stuffedOn),
+      stk_sailedon: d(l.sailedOn),
+      stk_etapod: d(l.etaPod),
+      stk_bl: (l.bl ?? "").slice(0, 40),
+      stk_vessel: (l.vessel ?? "").slice(0, 100),
+      stk_status: (l.status ?? "").slice(0, 20),
+      stk_usdvalue: r2(l.usdValue),
+    })));
+  await materialiseWeekly(Stk_weeklytransfersService, "stk_weeklytransferid", periodId,
+    (p.transfers ?? []).map((l) => ({
+      stk_name: `${l.instruction || "Transfer"} · ${l.outturn}`.slice(0, 100),
+      stk_rownumber: l.row,
+      stk_instruction: (l.instruction ?? "").slice(0, 30),
+      stk_type: (l.type ?? "").slice(0, 100),
+      stk_instructedon: d(l.instructedOn),
+      stk_outturn: (l.outturn ?? "").slice(0, 30),
+      stk_batch: (l.batch ?? "").slice(0, 100),
+      stk_grade: (l.grade ?? "").slice(0, 50),
+      stk_fromzone: (l.fromZone ?? "").slice(0, 100),
+      stk_tozone: (l.toZone ?? "").slice(0, 100),
+      stk_instructedkg: r2(l.instructedKg),
+      stk_issuedkg: r2(l.issuedKg),
+      stk_issuedon: d(l.issuedOn),
+      stk_receivedkg: r2(l.receivedKg),
+      stk_receivedon: d(l.receivedOn),
+      stk_gainkg: r2(l.gainKg),
+      stk_missingkg: r2(l.missingKg),
+      stk_balancekg: r2(l.balanceKg),
+      stk_status: (l.status ?? "").slice(0, 30),
+      stk_ticket: (l.ticket ?? "").slice(0, 20),
+    })));
+  await materialiseWeekly(Stk_weeklydirectlotsService, "stk_weeklydirectlotid", periodId,
+    (p.directLots ?? []).map((l) => ({
+      stk_name: `${l.contract || l.outturn || "Direct"} · ${l.grade}`.slice(0, 100),
+      stk_rownumber: l.row,
+      stk_sheet: (l.sheet ?? "").slice(0, 40),
+      stk_contract: (l.contract ?? "").slice(0, 20),
+      stk_contractdate: d(l.contractDate),
+      stk_grower: (l.grower ?? "").slice(0, 100),
+      stk_outturn: (l.outturn ?? "").slice(0, 20),
+      stk_grade: (l.grade ?? "").slice(0, 20),
+      stk_bags: r2(l.bags),
+      stk_pocketkg: r2(l.pocketKg),
+      stk_kg: r2(l.kg),
+      stk_cert: (l.cert ?? "").slice(0, 60),
+      stk_primary: (l.primary ?? "").slice(0, 40),
+      stk_secondary: (l.secondary ?? "").slice(0, 60),
+      stk_warrant: (l.warrant ?? "").slice(0, 40),
+      stk_warrantkg: r2(l.warrantKg),
+      stk_receivedkg: r2(l.receivedKg),
+      stk_warehouse: (l.warehouse ?? "").slice(0, 40),
+      stk_receivedon: d(l.receivedOn),
+    })));
+  await materialiseWeekly(Stk_weeklyauctionlotsService, "stk_weeklyauctionlotid", periodId,
+    (p.auctions ?? []).map((l) => ({
+      stk_name: `${l.outturn} ${l.grade} · sale ${l.saleNo}`.slice(0, 100),
+      stk_rownumber: l.row,
+      stk_sale: (l.sale ?? "").slice(0, 40),
+      stk_saleno: (l.saleNo ?? "").slice(0, 10),
+      stk_saledate: d(l.saleDate),
+      stk_outturn: (l.outturn ?? "").slice(0, 20),
+      stk_grade: (l.grade ?? "").slice(0, 20),
+      stk_warehouse: (l.warehouse ?? "").slice(0, 60),
+      stk_mktagent: (l.mktAgent ?? "").slice(0, 40),
+      stk_bags: r2(l.bags),
+      stk_pocketkg: r2(l.pocketKg),
+      stk_kg: r2(l.kg),
+      stk_quality: (l.quality ?? "").slice(0, 60),
+      stk_buyer: (l.buyer ?? "").slice(0, 60),
+    })));
+  await materialiseWeekly(Stk_weeklycontractlinesService, "stk_weeklycontractlineid", periodId,
+    (p.contractLines ?? []).map((l) => ({
+      stk_name: `${l.voucher} · ${l.counterparty}`.slice(0, 100),
+      stk_rownumber: l.row,
+      stk_side: (l.side ?? "").slice(0, 10),
+      stk_account: (l.account ?? "").slice(0, 20),
+      stk_counterparty: (l.counterparty ?? "").slice(0, 60),
+      stk_profile: (l.profile ?? "").slice(0, 10),
+      stk_bookedon: d(l.bookedOn),
+      stk_voucherdate: d(l.voucherDate),
+      stk_voucher: (l.voucher ?? "").slice(0, 20),
+      stk_doctype: l.docType,
+      stk_purchasecontract: (l.purchaseContract ?? "").slice(0, 20),
+      stk_purchasecontractdate: d(l.purchaseContractDate),
+      stk_salescontract: (l.salesContract ?? "").slice(0, 20),
+      stk_salescontractdate: d(l.salesContractDate),
+      stk_buybags: r2(l.buyBags),
+      stk_buykg: r2(l.buyKg),
+      stk_buy60: r2(l.buy60),
+      stk_buyvalue: r2(l.buyValue),
+      stk_sellbags: r2(l.sellBags),
+      stk_sellkg: r2(l.sellKg),
+      stk_sell60: r2(l.sell60),
+      stk_sellvalue: r2(l.sellValue),
+    })));
 }
 
 /** Saved weekly sets whose week-ending falls in (after, before) — the earlier weeks of a period, so the
